@@ -1,7 +1,7 @@
 export type Team = 'cyan' | 'orange';
 export type UnitClass = 'heavy' | 'sniper' | 'scout';
 export type Difficulty = 'easy' | 'normal' | 'hard';
-export type MapId = 'neon-bridges' | 'reactor-core' | 'canyon-deck';
+export type MapId = 'neon-bridges' | 'reactor-core' | 'canyon-deck' | 'boot-camp';
 
 export type TileKind =
   | 'void'
@@ -17,14 +17,15 @@ export interface TileCell {
   kind: TileKind;
   elevation: number; // 0 = base level, 1 = raised deck, 2 = high platform
   walkable: boolean;
-  blocksLos: boolean; // tall wall blocks projectiles
-  partialCover: boolean; // barrier grants cover / blocks movement
+  blocksLos: boolean;
+  partialCover: boolean;
 }
 
 export interface MapDef {
   id: MapId;
   name: string;
   tagline: string;
+  biomeTag: string;
   width: number;
   height: number;
   ambientTint: number;
@@ -117,6 +118,16 @@ export interface UnitOrder {
   targetUnitId?: string;
 }
 
+export interface UnitStats {
+  kills: number;
+  deaths: number;
+  captures: number;
+  flagReturns: number;
+  damageDealt: number;
+  damageBlocked: number;
+  abilitiesUsed: number;
+}
+
 export interface UnitState {
   id: string;
   team: Team;
@@ -150,8 +161,7 @@ export interface UnitState {
   animTime: number;
   hitFlash: number;
   muzzleFlash: number;
-  kills: number;
-  captures: number;
+  stats: UnitStats;
 }
 
 export interface FlagState {
@@ -163,7 +173,7 @@ export interface FlagState {
   homeX: number;
   homeZ: number;
   carrierId: string | null;
-  dropTimer: number; // counts down from 12.0s when dropped
+  dropTimer: number;
 }
 
 export interface Projectile {
@@ -173,6 +183,9 @@ export interface Projectile {
   x: number;
   y: number;
   z: number;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
   vx: number;
   vy: number;
   vz: number;
@@ -210,6 +223,17 @@ export interface RingFX {
   maxLife: number;
 }
 
+export interface OrderMarkerFX {
+  id: number;
+  kind: 'move' | 'attack';
+  x: number;
+  y: number;
+  z: number;
+  color: number;
+  life: number;
+  maxLife: number;
+}
+
 export interface ParticleFX {
   x: number;
   y: number;
@@ -223,17 +247,57 @@ export interface ParticleFX {
   size: number;
 }
 
-export interface FloatingBanner {
+export interface PopupFX {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
   text: string;
   color: string;
+  life: number;
+  maxLife: number;
+  scale: number;
+}
+
+export interface FlagTimelineEvent {
+  timeLabel: string;
+  team: Team;
+  text: string;
+}
+
+export interface FloatingBanner {
+  text: string;
+  subtext?: string;
+  color: string;
   timer: number;
+}
+
+export interface TutorialBeacon {
+  x: number;
+  z: number;
+  radius: number;
+  color: number;
+  label: string;
+}
+
+export interface TutorialState {
+  active: boolean;
+  stepIndex: number; // 0..6 (6 = complete)
+  totalSteps: number;
+  title: string;
+  speaker: string;
+  fullText: string;
+  revealedChars: number;
+  objectiveHint: string;
+  completed: boolean;
+  beacon: TutorialBeacon | null;
 }
 
 export interface MatchState {
   map: MapDef;
   difficulty: Difficulty;
-  phase: 'menu' | 'playing' | 'gameover';
-  timeRemaining: number; // starts at 180s
+  phase: 'menu' | 'playing' | 'tutorial' | 'gameover';
+  timeRemaining: number;
   suddenDeath: boolean;
   scores: Record<Team, number>;
   winner: Team | null;
@@ -242,8 +306,12 @@ export interface MatchState {
   projectiles: Projectile[];
   beams: BeamFX[];
   rings: RingFX[];
+  orderMarkers: OrderMarkerFX[];
   particles: ParticleFX[];
+  popups: PopupFX[];
+  timeline: FlagTimelineEvent[];
   banner: FloatingBanner | null;
+  tutorial: TutorialState | null;
   elapsed: number;
 }
 
