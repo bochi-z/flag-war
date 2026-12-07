@@ -1,7 +1,12 @@
 import './style.css';
-import { CLASS_SPECS, Difficulty, MapId, Team, UnitClass } from './game/types';
+import { Difficulty, MapId, Team, UnitClass } from './game/types';
 import { MAP_LIST } from './game/maps';
-import { renderCommanderPortraitDataUrl, renderUnitPortraitDataUrl } from './game/sprites';
+import {
+  renderCommanderPortraitDataUrl,
+  renderSkillIconDataUrl,
+  renderUnitPortraitDataUrl,
+} from './game/sprites';
+import { i18n } from './game/i18n';
 import { SoundEngine } from './game/audio';
 import { GameEngine } from './game/engine';
 import { ArenaRenderer } from './game/renderer';
@@ -10,7 +15,10 @@ const viewport = document.getElementById('viewport')!;
 const popupLayer = document.getElementById('popup-layer')!;
 const selBox = document.getElementById('selection-box')!;
 const hudTop = document.getElementById('hud-top')!;
-const hudBottom = document.getElementById('hud-bottom')!;
+const hudRoster = document.getElementById('hud-roster')!;
+const hudCommandBar = document.getElementById('hud-command-bar')!;
+const helpPopover = document.getElementById('help-popover')!;
+const helpRowsEl = document.getElementById('help-rows')!;
 const eventBanner = document.getElementById('event-banner')!;
 const bannerMain = document.getElementById('banner-main')!;
 const bannerSub = document.getElementById('banner-sub')!;
@@ -29,7 +37,8 @@ const tutObjective = document.getElementById('tut-objective')!;
 const btnTutDeploy = document.getElementById('btn-tut-deploy')!;
 const btnTutSkip = document.getElementById('btn-tut-skip')!;
 
-const squadCardsEl = document.getElementById('squad-cards')!;
+const rosterListEl = document.getElementById('squad-roster-list')!;
+const skillSlotsEl = document.getElementById('skill-slots')!;
 const mapPickerEl = document.getElementById('map-picker')!;
 const diffPickerEl = document.getElementById('diff-picker')!;
 const previewSectorName = document.getElementById('preview-sector-name')!;
@@ -46,21 +55,29 @@ const hudMapNameEl = document.getElementById('hud-map-name')!;
 const statsHeadline = document.getElementById('stats-headline')!;
 const statsMapBadge = document.getElementById('stats-map-badge')!;
 const statsClockBadge = document.getElementById('stats-clock-badge')!;
+const statsTheadRow = document.getElementById('stats-thead-row')!;
 const statsTbody = document.getElementById('stats-tbody')!;
 const statsTimeline = document.getElementById('stats-timeline')!;
 
+const gameoverTheadRow = document.getElementById('gameover-thead-row')!;
 const gameoverTbody = document.getElementById('gameover-tbody')!;
 const gameoverTimeline = document.getElementById('gameover-timeline')!;
 const resultTitleEl = document.getElementById('result-title')!;
 const resultScoreEl = document.getElementById('result-score')!;
 
+const btnLangMenu = document.getElementById('btn-lang-menu')!;
+const btnLangHud = document.getElementById('btn-lang-hud')!;
 const btnSfx = document.getElementById('btn-sfx')!;
 const btnBgm = document.getElementById('btn-bgm')!;
-const btnCam = document.getElementById('btn-cam')!;
+const btnHelp = document.getElementById('btn-help')!;
+const btnHelpClose = document.getElementById('btn-help-close')!;
 const btnMenu = document.getElementById('btn-menu')!;
 const btnStart = document.getElementById('btn-start')!;
 const btnTutorial = document.getElementById('btn-tutorial')!;
 const btnSelectAll = document.getElementById('btn-select-all')!;
+const btnOrderRaid = document.getElementById('btn-order-raid')!;
+const btnOrderDefend = document.getElementById('btn-order-defend')!;
+const btnOrderHold = document.getElementById('btn-order-hold')!;
 const btnRematch = document.getElementById('btn-rematch')!;
 const btnBackMenu = document.getElementById('btn-back-menu')!;
 
@@ -68,7 +85,6 @@ const sound = new SoundEngine();
 const engine = new GameEngine(sound);
 const renderer = new ArenaRenderer(viewport);
 
-// Pre-render crisp procedural pixel-art portraits
 const portraitUrls: Record<Team, Record<UnitClass, string>> = {
   cyan: {
     heavy: renderUnitPortraitDataUrl('cyan', 'heavy'),
@@ -81,6 +97,11 @@ const portraitUrls: Record<Team, Record<UnitClass, string>> = {
     scout: renderUnitPortraitDataUrl('orange', 'scout'),
   },
 };
+const skillIconUrls: Record<UnitClass, string> = {
+  heavy: renderSkillIconDataUrl('heavy'),
+  sniper: renderSkillIconDataUrl('sniper'),
+  scout: renderSkillIconDataUrl('scout'),
+};
 const cmdrIdleUrl = renderCommanderPortraitDataUrl(false);
 const cmdrTalkUrl = renderCommanderPortraitDataUrl(true);
 menuCmdrIcon.src = cmdrIdleUrl;
@@ -91,34 +112,130 @@ let selectedDifficulty: Difficulty = 'normal';
 let shownGameover = false;
 let tabHeld = false;
 
-// ---- Build Map Picker ----
+const ABILITY_HOTKEYS = ['Z', 'X', 'C'];
+
+// ---- Apply Translations Across All Static & Dynamic Chrome ----
+function setText(id: string, value: string): void {
+  const el = document.getElementById(id);
+  if (el) el.textContent = value;
+}
+
+function applyTranslations(): void {
+  const t = i18n.t();
+  btnLangMenu.textContent = t.langLabel;
+  btnLangHud.textContent = t.langLabel;
+
+  setText('lbl-menu-eyebrow', t.eyebrow);
+  setText('lbl-brand-copy', t.brandCopy);
+  setText('lbl-select-arena', t.selectArena);
+  setText('lbl-rival-ai', t.rivalAi);
+  btnStart.textContent = t.deployMatch;
+  setText('lbl-bootcamp-title', t.bootCampTitle);
+  setText('lbl-bootcamp-sub', t.bootCampSub);
+  setText('lbl-live-preview', t.livePreview);
+
+  const curMapMeta = t.maps[selectedMapId];
+  previewSectorName.textContent = curMapMeta.name;
+  previewSectorTag.textContent = curMapMeta.biome;
+
+  setText('lbl-unit01', t.unit01);
+  setText('lbl-cyan-squad', t.cyanSquad);
+  setText('lbl-hostile-ai', t.hostileAi);
+  setText('lbl-orange-corp', t.orangeCorp);
+  setText('lbl-hold-tab', t.holdTabStats);
+
+  btnSfx.textContent = sound.isSfxMuted() ? t.sfxOff : t.sfxOn;
+  btnBgm.textContent = sound.isMusicEnabled() ? t.bgmOn : t.bgmOff;
+  btnHelp.textContent = t.helpBtn;
+  btnMenu.textContent = t.exitBtn;
+
+  setText('lbl-roster-title', t.squadRoster);
+  setText('lbl-all-squad', t.allSquad);
+  setText('lbl-active-skills', t.activeSkills);
+  setText('lbl-quick-orders', t.quickOrders);
+  setText('lbl-order-raid', t.orderRaid);
+  setText('lbl-order-defend', t.orderDefend);
+  setText('lbl-order-hold', t.orderHold);
+
+  setText('lbl-stats-eyebrow', t.statsEyebrow);
+  setText('lbl-flag-event-log', t.flagEventLog);
+  setText('lbl-match-flag-log', t.matchFlagLog);
+  setText('result-eyebrow', t.opComplete);
+  btnRematch.textContent = t.rematch;
+  btnBackMenu.textContent = t.arenaSelect;
+
+  setText('lbl-cmdr-name', t.cmdrName);
+  btnTutDeploy.textContent = t.deployToMatch;
+
+  // Table headers
+  const thHtml = `
+    <th>${t.colOperative}</th>
+    <th>${t.colCap}</th>
+    <th>${t.colRet}</th>
+    <th>${t.colKo}</th>
+    <th>${t.colDeaths}</th>
+    <th>${t.colDmg}</th>
+    <th>${t.colShielded}</th>
+    <th>${t.colSkills}</th>
+  `;
+  statsTheadRow.innerHTML = thHtml;
+  gameoverTheadRow.innerHTML = thHtml;
+
+  // Difficulty buttons
+  diffPickerEl.querySelectorAll<HTMLButtonElement>('.diff-btn').forEach((btn) => {
+    const d = btn.dataset.diff as Difficulty;
+    btn.textContent = t.diffNames[d];
+  });
+
+  // Controls Cheatsheet popover
+  setText('lbl-help-title', t.helpTitle);
+  helpRowsEl.innerHTML = t.helpRows
+    .map(
+      ([k, d]) => `
+      <div class="help-row">
+        <span class="help-key">${k}</span>
+        <span class="help-desc">${d}</span>
+      </div>`
+    )
+    .join('');
+
+  renderMapPicker();
+  if (engine.state.phase !== 'menu') {
+    hudMapNameEl.textContent = t.maps[engine.state.map.id].name;
+    buildControlHud();
+  }
+  engine.refreshTutorialLanguage();
+}
+
+// ---- Map Picker ----
 function renderMapPicker(): void {
+  const t = i18n.t();
   mapPickerEl.innerHTML = '';
   for (const map of MAP_LIST) {
     const active = map.id === selectedMapId;
+    const meta = t.maps[map.id];
     const btn = document.createElement('button');
     btn.className = `arena-card ${active ? 'active' : ''}`;
     btn.innerHTML = `
       <div class="arena-top">
-        <span class="arena-name">${map.name}</span>
-        <span class="arena-biome">${map.biomeTag}</span>
+        <span class="arena-name">${meta.name}</span>
+        <span class="arena-biome">${meta.biome}</span>
       </div>
-      <div class="arena-desc">${map.tagline}</div>
+      <div class="arena-desc">${meta.tagline}</div>
     `;
     btn.addEventListener('click', () => {
       selectedMapId = map.id;
       engine.setPreviewMap(map.id);
-      previewSectorName.textContent = map.name;
-      previewSectorTag.textContent = map.biomeTag;
+      const m = i18n.t().maps[map.id];
+      previewSectorName.textContent = m.name;
+      previewSectorTag.textContent = m.biome;
       renderMapPicker();
       sound.playSelect();
     });
     mapPickerEl.appendChild(btn);
   }
 }
-renderMapPicker();
 
-// ---- Difficulty Picker ----
 diffPickerEl.querySelectorAll<HTMLButtonElement>('.diff-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     selectedDifficulty = btn.dataset.diff as Difficulty;
@@ -128,55 +245,74 @@ diffPickerEl.querySelectorAll<HTMLButtonElement>('.diff-btn').forEach((btn) => {
   });
 });
 
-// ---- Squad Command Cards ----
-const ABILITY_HOTKEYS = ['Z', 'X', 'C'];
-
-function buildSquadCards(): void {
-  squadCardsEl.innerHTML = '';
+// ---- Build Rewritten Split Control HUD (Bottom-Left Roster + Bottom-Center Active Skill Bar) ----
+function buildControlHud(): void {
+  const t = i18n.t();
   const units = engine.getPlayerUnits();
+
+  // Bottom-Left Roster Strips
+  rosterListEl.innerHTML = '';
   units.forEach((u, idx) => {
-    const spec = CLASS_SPECS[u.unitClass];
-    const card = document.createElement('div');
-    card.className = 'unit-card';
-    card.dataset.unitId = u.id;
-    card.innerHTML = `
-      <div class="unit-head">
-        <img class="unit-avatar pixel-art" src="${portraitUrls.cyan[u.unitClass]}" alt="${spec.shortName}" />
-        <div class="unit-info">
-          <div class="unit-title-row">
-            <div class="unit-name"><span class="unit-hotkey">[${idx + 1}]</span>${spec.shortName}</div>
-            <div class="unit-tag" data-role="tag">${spec.roleTag}</div>
-          </div>
+    const cls = t.classes[u.unitClass];
+    const item = document.createElement('div');
+    item.className = 'roster-item';
+    item.dataset.unitId = u.id;
+    item.innerHTML = `
+      <img class="roster-avatar pixel-art" src="${portraitUrls.cyan[u.unitClass]}" alt="${cls.short}" />
+      <div class="roster-meta">
+        <div class="roster-top">
+          <span><span class="roster-key">[${idx + 1}]</span>${cls.short}</span>
+          <span class="roster-tag" data-role="tag">${cls.role}</span>
+        </div>
+        <div class="roster-bars">
           <div class="hp-track"><div class="hp-fill" data-role="hp"></div></div>
+          <div class="shield-track"><div class="shield-fill" data-role="shield"></div></div>
         </div>
       </div>
-      <button class="ability-btn" data-role="ability" title="${spec.abilityDesc}">
-        <span>[${ABILITY_HOTKEYS[idx]}] ${spec.abilityName}</span>
-        <span data-role="cd">READY</span>
-      </button>
     `;
-
-    card.addEventListener('click', (e) => {
-      const target = e.target as HTMLElement;
-      if (target.closest('[data-role="ability"]')) {
-        engine.triggerSlotAbility(idx);
-        return;
-      }
+    item.addEventListener('click', (e) => {
       engine.selectUnitBySlot(idx, e.shiftKey);
     });
+    rosterListEl.appendChild(item);
+  });
 
-    squadCardsEl.appendChild(card);
+  // Bottom-Center Active Skill Tiles with Cooldown Sweeps & Tooltips
+  skillSlotsEl.innerHTML = '';
+  units.forEach((u, idx) => {
+    const cls = t.classes[u.unitClass];
+    const btn = document.createElement('button');
+    btn.className = 'skill-tile';
+    btn.dataset.slot = String(idx);
+    btn.dataset.tooltip = `${cls.name} — ${cls.ability}: ${cls.desc}`;
+    btn.innerHTML = `
+      <div class="skill-cd-sweep" data-role="sweep" style="height: 0%"></div>
+      <div class="skill-top-row">
+        <img class="skill-icon pixel-art" src="${skillIconUrls[u.unitClass]}" alt="" />
+        <span class="skill-key">${ABILITY_HOTKEYS[idx]}</span>
+      </div>
+      <div class="skill-bottom-row">
+        <span class="skill-name">${cls.ability}</span>
+        <span class="skill-cd-txt" data-role="cd">${t.ready}</span>
+      </div>
+    `;
+    btn.addEventListener('click', () => {
+      engine.triggerSlotAbility(idx);
+    });
+    skillSlotsEl.appendChild(btn);
   });
 }
 
 function showInGameChrome(): void {
+  const t = i18n.t();
   overlayMenu.classList.add('hidden');
   overlayGameover.classList.add('hidden');
   overlayStats.classList.add('hidden');
+  helpPopover.classList.add('hidden');
   hudTop.classList.remove('hidden');
-  hudBottom.classList.remove('hidden');
-  hudMapNameEl.textContent = engine.state.map.name;
-  buildSquadCards();
+  hudRoster.classList.remove('hidden');
+  hudCommandBar.classList.remove('hidden');
+  hudMapNameEl.textContent = t.maps[engine.state.map.id].name;
+  buildControlHud();
 }
 
 function startNewMatch(): void {
@@ -205,7 +341,9 @@ function returnToMenu(): void {
   engine.state = engine.createFreshState(selectedMapId, selectedDifficulty, 'menu');
   renderer.resetCamera();
   hudTop.classList.add('hidden');
-  hudBottom.classList.add('hidden');
+  hudRoster.classList.add('hidden');
+  hudCommandBar.classList.add('hidden');
+  helpPopover.classList.add('hidden');
   tutorialPanel.classList.add('hidden');
   eventBanner.classList.add('hidden');
   overlayStats.classList.add('hidden');
@@ -220,21 +358,43 @@ btnTutSkip.addEventListener('click', returnToMenu);
 btnRematch.addEventListener('click', startNewMatch);
 btnBackMenu.addEventListener('click', returnToMenu);
 btnMenu.addEventListener('click', returnToMenu);
-btnCam.addEventListener('click', () => {
-  renderer.cycleCameraAngle();
+
+btnLangMenu.addEventListener('click', () => {
+  i18n.toggle();
   sound.playSelect();
 });
+btnLangHud.addEventListener('click', () => {
+  i18n.toggle();
+  sound.playSelect();
+});
+i18n.onChange(applyTranslations);
+
+btnHelp.addEventListener('click', () => {
+  helpPopover.classList.toggle('hidden');
+  btnHelp.classList.toggle('active', !helpPopover.classList.contains('hidden'));
+  sound.playSelect();
+});
+btnHelpClose.addEventListener('click', () => {
+  helpPopover.classList.add('hidden');
+  btnHelp.classList.remove('active');
+});
+
 btnSelectAll.addEventListener('click', () => engine.selectAllPlayerUnits());
+btnOrderRaid.addEventListener('click', () => engine.commandSelectedRaidFlag());
+btnOrderDefend.addEventListener('click', () => engine.commandSelectedDefendBase());
+btnOrderHold.addEventListener('click', () => engine.commandSelectedHold());
 
 btnSfx.addEventListener('click', () => {
   const on = sound.toggleSfx();
-  btnSfx.textContent = on ? 'SFX' : 'MUTE';
+  const t = i18n.t();
+  btnSfx.textContent = on ? t.sfxOn : t.sfxOff;
   btnSfx.classList.toggle('active', on);
 });
 
 btnBgm.addEventListener('click', () => {
   const on = sound.toggleMusic();
-  btnBgm.textContent = on ? 'BGM' : 'OFF';
+  const t = i18n.t();
+  btnBgm.textContent = on ? t.bgmOn : t.bgmOff;
   btnBgm.classList.toggle('active', on);
 });
 
@@ -350,7 +510,7 @@ viewport.addEventListener(
   { passive: false }
 );
 
-// ---- Keyboard Controls (Q = Select All, Hold TAB = Round Stats, < / > = Orbit, E = Cycle Angle) ----
+// ---- Keyboard Controls (Q = Select All, Hold TAB = Stats, H = Hold, < / > = Orbit, R = Reset; E Angle Removed!) ----
 const keysDown = new Set<string>();
 
 window.addEventListener('keydown', (e) => {
@@ -379,8 +539,8 @@ window.addEventListener('keydown', (e) => {
     engine.triggerSlotAbility(1);
   } else if (k === 'c') {
     engine.triggerSlotAbility(2);
-  } else if (k === 'e') {
-    renderer.cycleCameraAngle();
+  } else if (k === 'h') {
+    engine.commandSelectedHold();
   } else if (k === 'r') {
     renderer.resetCamera();
   }
@@ -399,11 +559,11 @@ window.addEventListener('blur', () => {
   tabHeld = false;
 });
 
-// ---- Round Statistics Renderer (Hold TAB & Game Over) ----
+// ---- Round Statistics Renderer ----
 function renderStatsTable(tbody: HTMLElement, timelineEl: HTMLElement): void {
   const st = engine.state;
+  const t = i18n.t();
 
-  // Compute MVP impact score across all 6 units
   let mvpId = '';
   let mvpScore = -1;
   for (const u of st.units) {
@@ -437,7 +597,7 @@ function renderStatsTable(tbody: HTMLElement, timelineEl: HTMLElement): void {
             <td>
               <div class="op-cell">
                 <img class="pixel-art" src="${portraitUrls[team][u.unitClass]}" alt="" />
-                <span><b>${CLASS_SPECS[u.unitClass].name}</b>${mvp}</span>
+                <span><b>${t.classes[u.unitClass].name}</b>${mvp}</span>
               </div>
             </td>
             <td><b>${u.stats.captures}</b></td>
@@ -453,7 +613,7 @@ function renderStatsTable(tbody: HTMLElement, timelineEl: HTMLElement): void {
 
     const totalRow = `
       <tr class="row-total row-${team}">
-        <td>${team === 'cyan' ? 'CYAN SQUAD TOTAL' : 'ORANGE CORP TOTAL'}</td>
+        <td>${team === 'cyan' ? t.cyanTotal : t.orangeTotal}</td>
         <td>${sum.cap}</td>
         <td>${sum.ret}</td>
         <td>${sum.ko}</td>
@@ -469,7 +629,7 @@ function renderStatsTable(tbody: HTMLElement, timelineEl: HTMLElement): void {
   tbody.innerHTML = buildTeamRows('cyan') + buildTeamRows('orange');
 
   if (st.timeline.length === 0) {
-    timelineEl.innerHTML = '<div class="tl-item"><span class="tl-time">--:--</span>No flag events recorded yet.</div>';
+    timelineEl.innerHTML = `<div class="tl-item"><span class="tl-time">--:--</span>${t.noFlagEvents}</div>`;
   } else {
     timelineEl.innerHTML = st.timeline
       .map(
@@ -482,7 +642,7 @@ function renderStatsTable(tbody: HTMLElement, timelineEl: HTMLElement): void {
   }
 }
 
-// ---- Floating 3D-Projected Combat Popups ----
+// ---- Floating Combat Popups ----
 const popupDomMap = new Map<number, HTMLElement>();
 
 function syncPopups(): void {
@@ -513,7 +673,6 @@ function syncPopups(): void {
   }
 }
 
-// ---- HUD & Tutorial Sync ----
 function formatTime(sec: number): string {
   const s = Math.max(0, Math.ceil(sec));
   const m = Math.floor(s / 60);
@@ -524,15 +683,16 @@ function formatTime(sec: number): string {
 function updateHud(): void {
   const st = engine.state;
   if (st.phase === 'menu') return;
+  const t = i18n.t();
 
   scoreCyanEl.textContent = String(st.scores.cyan);
   scoreOrangeEl.textContent = String(st.scores.orange);
 
   if (st.phase === 'tutorial') {
-    timerEl.textContent = 'BOOT CAMP';
+    timerEl.textContent = t.bootCampBadge;
     timerEl.classList.remove('sudden');
   } else if (st.suddenDeath) {
-    timerEl.textContent = 'SUDDEN DEATH';
+    timerEl.textContent = t.suddenDeath;
     timerEl.classList.add('sudden');
   } else {
     timerEl.textContent = formatTime(st.timeRemaining);
@@ -541,29 +701,28 @@ function updateHud(): void {
 
   const cf = st.flags.cyan;
   if (cf.status === 'home') {
-    flagCyanEl.textContent = 'FLAG SECURE';
+    flagCyanEl.textContent = t.flagSecure;
     flagCyanEl.className = 'flag-pill';
   } else if (cf.status === 'carried') {
-    flagCyanEl.textContent = 'FLAG STOLEN!';
+    flagCyanEl.textContent = t.flagStolen;
     flagCyanEl.className = 'flag-pill warn';
   } else {
-    flagCyanEl.textContent = `DROPPED ${Math.ceil(cf.dropTimer)}s`;
+    flagCyanEl.textContent = t.flagDropped(Math.ceil(cf.dropTimer));
     flagCyanEl.className = 'flag-pill warn';
   }
 
   const of = st.flags.orange;
   if (of.status === 'home') {
-    flagOrangeEl.textContent = 'FLAG SECURE';
+    flagOrangeEl.textContent = t.flagSecure;
     flagOrangeEl.className = 'flag-pill';
   } else if (of.status === 'carried') {
-    flagOrangeEl.textContent = 'IN TRANSIT';
+    flagOrangeEl.textContent = t.flagTransit;
     flagOrangeEl.className = 'flag-pill good';
   } else {
-    flagOrangeEl.textContent = `DROPPED ${Math.ceil(of.dropTimer)}s`;
+    flagOrangeEl.textContent = t.flagDropped(Math.ceil(of.dropTimer));
     flagOrangeEl.className = 'flag-pill good';
   }
 
-  // Event callout banner
   if (st.banner) {
     bannerMain.textContent = st.banner.text;
     bannerSub.textContent = st.banner.subtext ?? '';
@@ -574,7 +733,6 @@ function updateHud(): void {
     eventBanner.classList.add('hidden');
   }
 
-  // Commander VEX Tutorial Panel
   if (st.phase === 'tutorial' && st.tutorial) {
     const tut = st.tutorial;
     tutStepTitle.textContent = tut.title;
@@ -591,76 +749,97 @@ function updateHud(): void {
     }).join('');
 
     btnTutDeploy.classList.toggle('hidden', !tut.completed);
-    btnTutSkip.textContent = tut.completed ? 'MAIN MENU' : 'SKIP BOOT CAMP';
+    btnTutSkip.textContent = tut.completed ? t.mainMenu : t.skipBootCamp;
   }
 
-  // Hold TAB Round Statistics overlay
   if (tabHeld && isLivePlay()) {
     overlayStats.classList.remove('hidden');
-    statsHeadline.textContent = `CYAN ${st.scores.cyan} — ${st.scores.orange} ORANGE`;
-    statsMapBadge.textContent = st.map.name;
+    statsHeadline.textContent = `${t.cyanSquad} ${st.scores.cyan} — ${st.scores.orange} ${t.orangeCorp}`;
+    statsMapBadge.textContent = t.maps[st.map.id].name;
     statsClockBadge.textContent =
-      st.phase === 'tutorial' ? 'BOOT CAMP' : st.suddenDeath ? 'SUDDEN DEATH' : formatTime(st.timeRemaining);
+      st.phase === 'tutorial' ? t.bootCampBadge : st.suddenDeath ? t.suddenDeath : formatTime(st.timeRemaining);
     renderStatsTable(statsTbody, statsTimeline);
   } else {
     overlayStats.classList.add('hidden');
   }
 
-  // Squad Cards
+  // Update Split Control HUD: Bottom-Left Roster & Bottom-Center Skill Tiles
   const cyanUnits = engine.getPlayerUnits();
-  const cards = squadCardsEl.querySelectorAll<HTMLElement>('.unit-card');
+  const rosterItems = rosterListEl.querySelectorAll<HTMLElement>('.roster-item');
+  const skillTiles = skillSlotsEl.querySelectorAll<HTMLButtonElement>('.skill-tile');
+
   cyanUnits.forEach((u, idx) => {
-    const card = cards[idx];
-    if (!card) return;
-    card.classList.toggle('selected', u.selected && u.alive);
-    card.classList.toggle('dead', !u.alive);
+    const item = rosterItems[idx];
+    const tile = skillTiles[idx];
 
-    const hpBar = card.querySelector<HTMLElement>('[data-role="hp"]')!;
-    const tag = card.querySelector<HTMLElement>('[data-role="tag"]')!;
-    const abBtn = card.querySelector<HTMLButtonElement>('[data-role="ability"]')!;
-    const cdEl = card.querySelector<HTMLElement>('[data-role="cd"]')!;
+    if (item) {
+      item.classList.toggle('selected', u.selected && u.alive);
+      item.classList.toggle('dead', !u.alive);
+      const hpBar = item.querySelector<HTMLElement>('[data-role="hp"]')!;
+      const shBar = item.querySelector<HTMLElement>('[data-role="shield"]')!;
+      const tag = item.querySelector<HTMLElement>('[data-role="tag"]')!;
 
-    if (!u.alive) {
-      hpBar.style.width = `${Math.max(0, 100 - (u.respawnTimer / 5) * 100)}%`;
-      tag.textContent = `KO ${u.respawnTimer.toFixed(1)}s`;
-      tag.className = 'unit-tag';
-      abBtn.disabled = true;
-      cdEl.textContent = 'OFFLINE';
-    } else {
-      hpBar.style.width = `${Math.max(0, (u.hp / u.maxHp) * 100)}%`;
-      if (u.carryingFlag) {
-        tag.textContent = 'CARRIER';
-        tag.className = 'unit-tag flag';
-      } else if (u.stunTimer > 0) {
-        tag.textContent = 'STUNNED';
-        tag.className = 'unit-tag';
-      } else if (u.order.type === 'attack') {
-        tag.textContent = 'ENGAGING';
-        tag.className = 'unit-tag';
+      if (!u.alive) {
+        hpBar.style.width = `${Math.max(0, 100 - (u.respawnTimer / 5) * 100)}%`;
+        shBar.style.width = '0%';
+        tag.textContent = t.koSec(u.respawnTimer.toFixed(1));
+        tag.className = 'roster-tag';
       } else {
-        tag.textContent = CLASS_SPECS[u.unitClass].roleTag;
-        tag.className = 'unit-tag';
+        hpBar.style.width = `${Math.max(0, (u.hp / u.maxHp) * 100)}%`;
+        shBar.style.width = `${Math.min(100, (u.shield / 85) * 100)}%`;
+        if (u.carryingFlag) {
+          tag.textContent = t.carrier;
+          tag.className = 'roster-tag flag';
+        } else if (u.stunTimer > 0) {
+          tag.textContent = t.stunned;
+          tag.className = 'roster-tag';
+        } else if (u.order.type === 'attack') {
+          tag.textContent = t.engaging;
+          tag.className = 'roster-tag';
+        } else if (u.order.type === 'hold') {
+          tag.textContent = t.holding;
+          tag.className = 'roster-tag';
+        } else {
+          tag.textContent = t.classes[u.unitClass].role;
+          tag.className = 'roster-tag';
+        }
       }
+    }
 
-      const ready = u.abilityCooldown <= 0 && u.stunTimer <= 0;
-      abBtn.disabled = !ready;
-      cdEl.textContent = ready ? 'READY' : `${u.abilityCooldown.toFixed(1)}s`;
+    if (tile) {
+      const sweep = tile.querySelector<HTMLElement>('[data-role="sweep"]')!;
+      const cdEl = tile.querySelector<HTMLElement>('[data-role="cd"]')!;
+      tile.classList.toggle('active-unit', u.selected && u.alive);
+
+      if (!u.alive) {
+        tile.disabled = true;
+        sweep.style.height = '100%';
+        cdEl.textContent = t.offline;
+      } else {
+        const ready = u.abilityCooldown <= 0 && u.stunTimer <= 0;
+        tile.disabled = !ready;
+        const pct = Math.max(0, Math.min(100, (u.abilityCooldown / u.abilityMaxCooldown) * 100));
+        sweep.style.height = `${pct}%`;
+        cdEl.textContent = ready ? t.ready : `${u.abilityCooldown.toFixed(1)}s`;
+      }
     }
   });
 
-  // Game Over Overlay with Full Round Statistics
   if (st.phase === 'gameover' && !shownGameover) {
     shownGameover = true;
     tabHeld = false;
     overlayStats.classList.add('hidden');
     const won = st.winner === 'cyan';
-    resultTitleEl.textContent = won ? 'VICTORY' : 'DEFEAT';
+    resultTitleEl.textContent = won ? t.victory : t.defeat;
     resultTitleEl.className = `result-title ${won ? 'win' : 'lose'}`;
-    resultScoreEl.textContent = `CYAN ${st.scores.cyan} — ${st.scores.orange} ORANGE`;
+    resultScoreEl.textContent = `${t.cyanSquad} ${st.scores.cyan} — ${st.scores.orange} ${t.orangeCorp}`;
     renderStatsTable(gameoverTbody, gameoverTimeline);
     overlayGameover.classList.remove('hidden');
   }
 }
+
+// Initialize localized text
+applyTranslations();
 
 // ---- Main Loop ----
 let lastTime = performance.now();
@@ -685,7 +864,6 @@ function loop(now: number): void {
     if (keysDown.has('d') || keysDown.has('arrowright')) panX += panSpd;
     if (panX !== 0 || panZ !== 0) renderer.panCamera(panX, panZ);
 
-    // Camera orbit bound to '<' (,) and '>' (.)
     if (keysDown.has(',') || keysDown.has('<')) renderer.orbitCamera(-1.15 * dt);
     if (keysDown.has('.') || keysDown.has('>')) renderer.orbitCamera(1.15 * dt);
   } else if (engine.state.phase === 'menu') {

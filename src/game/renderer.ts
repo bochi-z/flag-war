@@ -3,19 +3,27 @@ import { CLASS_SPECS, FLAG_DROP_RETURN_TIME, MapDef, MatchState, Team, UnitState
 import { SpriteBank, createSpriteBank } from './sprites';
 import { getCell, getSurfaceHeight } from './maps';
 
+interface PathVisual {
+  group: THREE.Group;
+  dashes: THREE.Mesh[];
+  dashMat: THREE.MeshBasicMaterial;
+  destRing: THREE.Mesh;
+  destRingMat: THREE.MeshBasicMaterial;
+}
+
 interface UnitVisual {
   group: THREE.Group;
   sprite: THREE.Sprite;
   spriteMat: THREE.SpriteMaterial;
   shadow: THREE.Mesh;
   selectRing: THREE.Mesh;
-  shieldMesh: THREE.Mesh;
+  shieldGroup: THREE.Group;
   carrierBeam: THREE.Mesh;
   hpBg: THREE.Mesh;
   hpFill: THREE.Mesh;
   hpFillMat: THREE.MeshBasicMaterial;
   shieldBar: THREE.Mesh;
-  pathLine: THREE.Line;
+  pathVis: PathVisual | null;
 }
 
 interface FlagVisual {
@@ -26,6 +34,8 @@ interface FlagVisual {
   dropRing: THREE.Mesh;
   light: THREE.PointLight;
 }
+
+const MAX_PATH_DASHES = 38;
 
 export class ArenaRenderer {
   public readonly renderer: THREE.WebGLRenderer;
@@ -48,33 +58,32 @@ export class ArenaRenderer {
   private centerLight: THREE.PointLight;
   private muzzleLight: THREE.PointLight;
 
-  // Tutorial glowing objective beacon
   private tutorialBeaconGroup = new THREE.Group();
   private tutorialBeaconRing: THREE.Mesh;
   private tutorialBeaconChevron: THREE.Mesh;
 
-  // Dynamic pools
   private projectileMeshes = new Map<number, THREE.Group>();
   private beamMeshes = new Map<number, THREE.Mesh>();
   private ringMeshes = new Map<number, THREE.Mesh>();
   private orderMarkerMeshes = new Map<number, THREE.Group>();
+  private afterimageSprites = new Map<number, THREE.Sprite>();
 
   private particlePoints: THREE.Points;
   private particleGeom: THREE.BufferGeometry;
   private readonly maxParticles = 320;
 
-  // Ambient drifting arena motes
   private motePoints: THREE.Points;
   private moteGeom: THREE.BufferGeometry;
   private moteData: { x: number; y: number; z: number; speed: number; phase: number }[] = [];
 
-  // Tactical full-arena camera parameters
+  // Shared geometry for terrain-hugging 3D path dashes
+  private pathDashGeom = new THREE.BoxGeometry(0.13, 0.045, 0.34);
+
+  // Tactical full-arena camera parameters (manual < / > orbit + pan + zoom + reset)
   private camTarget = new THREE.Vector3(13, 0.3, 8.2);
   private camYaw = 0;
   private camPitch = 0.86;
   private camDist = 25.5;
-  private camPresetIndex = 0;
-  private readonly camPresets = [0, -0.38, 0.38];
   private readonly defaultTarget = new THREE.Vector3(13, 0.3, 8.2);
   private readonly defaultDist = 25.5;
 
@@ -104,7 +113,6 @@ export class ArenaRenderer {
 
     this.sprites = createSpriteBank();
 
-    // Base scene lighting
     const hemi = new THREE.HemisphereLight(0x98ccff, 0x161d30, 0.88);
     this.scene.add(hemi);
 
@@ -170,7 +178,7 @@ export class ArenaRenderer {
     tbChevGeom.rotateX(Math.PI);
     this.tutorialBeaconChevron = new THREE.Mesh(
       tbChevGeom,
-      new THREE.MeshBasicMaterial({ color: 0x00f6ff, wireframe: false, transparent: true, opacity: 0.9 })
+      new THREE.MeshBasicMaterial({ color: 0x00f6ff, transparent: true, opacity: 0.9 })
     );
     this.tutorialBeaconChevron.position.y = 1.9;
     this.tutorialBeaconGroup.add(this.tutorialBeaconRing, this.tutorialBeaconChevron);
@@ -227,6 +235,141 @@ export class ArenaRenderer {
     this.scene.add(this.motePoints);
 
     this.updateCameraTransform();
+  }
+
+  private createPathVisual(): PathVisual {
+    const group = new THREE.Group();
+    group.frustumCulled = false;
+
+    const dashMat = new THREE.MeshBasicMaterial({
+      color: 0x00f6ff,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+
+    const dashes: THREE.Mesh[] = [];
+    for (let i = 0; i < MAX_PATH_DASHES; i++) {
+      const m = new THREE.Mesh(this.pathDashGeom, dashMat);
+      m.visible = false;
+      m.frustumCulled = false;
+      group.add(m);
+      dashes.push(m);
+    }
+
+    const ringGeom = new THREE.RingGeometry(0.32, 0.48, 20);
+    ringGeom.rotateX(-Math.PI / 2);
+    const destRingMat = new THREE.MeshBasicMaterial({
+      color: 0x00f6ff,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const destRing = new THREE.Mesh(ringGeom, destRingMat);
+    destRing.visible = false;
+    destRing.frustumCulled = false;
+    group.add(destRing);
+
+    this.fxGroup.add(group);
+    return { group, dashes, dashMat, destRing, destRingMat };
+  }
+
+  private updateUnitPathVisual(state: MatchState, unit: UnitState, pv: PathVisual, t: number): void {
+    const isLive = state.phase === 'playing' || state.phase === 'tutorial';
+    if (!isLive || !unit.alive) {
+      pv.group.visible = false;
+      return;
+    }
+
+    // Build full polyline from unit to destination (or live attack target)
+    const rawPts: { x: number; z: number }[] = [{ x: unit.x, z: unit.z }];
+    const isAttack = unit.order.type === 'attack' && !!unit.order.targetUnitId;
+
+    if (isAttack) {
+      const tgt = state.units.find((u) => u.id === unit.order.targetUnitId && u.alive);
+      if (!tgt) {
+        pv.group.visible = false;
+        return;
+      }
+      if (unit.path.length > 0) {
+        for (const wp of unit.path) rawPts.push({ x: wp.x, z: wp.z });
+      }
+      rawPts.push({ x: tgt.x, z: tgt.z });
+    } else if (unit.path.length > 0) {
+      for (const wp of unit.path) rawPts.push({ x: wp.x, z: wp.z });
+    } else {
+      pv.group.visible = false;
+      return;
+    }
+
+    // Compute cumulative segment lengths
+    let totalLen = 0;
+    const segLens: number[] = [];
+    for (let i = 0; i < rawPts.length - 1; i++) {
+      const len = Math.hypot(rawPts[i + 1].x - rawPts[i].x, rawPts[i + 1].z - rawPts[i].z);
+      segLens.push(len);
+      totalLen += len;
+    }
+
+    if (totalLen < 0.35) {
+      pv.group.visible = false;
+      return;
+    }
+
+    pv.group.visible = true;
+    const colorHex = isAttack ? 0xff453a : 0x00f6ff;
+    const opacity = unit.selected ? 0.92 : 0.28;
+    pv.dashMat.color.setHex(colorHex);
+    pv.dashMat.opacity = opacity;
+    pv.destRingMat.color.setHex(colorHex);
+    pv.destRingMat.opacity = opacity;
+
+    // Animated flowing dashes along the smoothed polyline
+    const spacing = 0.62;
+    const flowOffset = (t * 2.4) % spacing;
+    let dashIdx = 0;
+
+    for (let dist = flowOffset + 0.3; dist < totalLen - 0.25 && dashIdx < MAX_PATH_DASHES; dist += spacing) {
+      // Find which segment `dist` falls into
+      let accum = 0;
+      let seg = 0;
+      while (seg < segLens.length - 1 && accum + segLens[seg] < dist) {
+        accum += segLens[seg];
+        seg++;
+      }
+      const segLen = Math.max(0.001, segLens[seg]);
+      const localT = Math.min(1, Math.max(0, (dist - accum) / segLen));
+      const p0 = rawPts[seg];
+      const p1 = rawPts[seg + 1];
+      const px = p0.x + (p1.x - p0.x) * localT;
+      const pz = p0.z + (p1.z - p0.z) * localT;
+      const py = getSurfaceHeight(state.map, px, pz) + 0.16;
+
+      // Sample slight forward lookahead so dashes pitch smoothly up/down 3D ramps!
+      const dx = (p1.x - p0.x) / segLen;
+      const dz = (p1.z - p0.z) / segLen;
+      const aheadX = px + dx * 0.18;
+      const aheadZ = pz + dz * 0.18;
+      const aheadY = getSurfaceHeight(state.map, aheadX, aheadZ) + 0.16;
+
+      const dash = pv.dashes[dashIdx++];
+      dash.visible = true;
+      dash.position.set(px, py, pz);
+      dash.lookAt(aheadX, aheadY, aheadZ);
+    }
+
+    for (let i = dashIdx; i < MAX_PATH_DASHES; i++) {
+      pv.dashes[i].visible = false;
+    }
+
+    // Pulsing destination ring at final endpoint
+    const endPt = rawPts[rawPts.length - 1];
+    const endY = getSurfaceHeight(state.map, endPt.x, endPt.z) + 0.08;
+    pv.destRing.visible = true;
+    pv.destRing.position.set(endPt.x, endY, endPt.z);
+    const pulse = 0.88 + Math.sin(t * 7.0) * 0.14;
+    pv.destRing.scale.set(pulse, pulse, 1);
   }
 
   private createFlagVisual(team: Team): FlagVisual {
@@ -292,7 +435,6 @@ export class ArenaRenderer {
     this.centerLight.color.setHex(map.accentColor);
     (this.motePoints.material as THREE.PointsMaterial).color.setHex(map.accentColor);
 
-    // Glowing plasma chasm floor beneath arena
     const chasmGeom = new THREE.PlaneGeometry(60, 42);
     chasmGeom.rotateX(-Math.PI / 2);
     const chasmMat = new THREE.MeshStandardMaterial({
@@ -420,7 +562,6 @@ export class ArenaRenderer {
           wallMesh.castShadow = true;
           wallMesh.receiveShadow = true;
           this.mapGroup.add(wallMesh);
-          // Luminous cap trim on top of bulkhead pillars
           const cap = new THREE.Mesh(
             new THREE.BoxGeometry(0.96, 0.08, 0.96),
             new THREE.MeshBasicMaterial({ color: map.accentColor, transparent: true, opacity: 0.7 })
@@ -437,7 +578,6 @@ export class ArenaRenderer {
       }
     }
 
-    // Build Base Holo-Portals, Centerline Decal, Alarm Beacons, and Signature Arena Landmarks
     this.buildBasePortal(map, map.cyanFlagPos.x - 1.15, map.cyanFlagPos.z, 0x00f6ff);
     this.buildBasePortal(map, map.orangeFlagPos.x + 1.15, map.orangeFlagPos.z, 0xff7b00);
     this.buildPerimeterAlarmPylons(map);
@@ -451,7 +591,6 @@ export class ArenaRenderer {
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x1b2538, metalness: 0.65, roughness: 0.35 });
     const glowMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85 });
 
-    // Twin angled gate pylons + overhead arch bar
     const leftPylon = new THREE.Mesh(new THREE.BoxGeometry(0.32, 2.8, 0.36), frameMat);
     leftPylon.position.set(x, baseY + 1.4, z - 1.45);
     leftPylon.castShadow = true;
@@ -465,7 +604,6 @@ export class ArenaRenderer {
     const glowStrip = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 2.95), glowMat);
     glowStrip.position.set(x, baseY + 2.66, z);
 
-    // Rotating holo-ring in the portal frame
     const portalRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.85, 0.045, 8, 24),
       new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45 })
@@ -474,7 +612,6 @@ export class ArenaRenderer {
     portalRing.position.set(x, baseY + 1.45, z);
     this.animatedSpinners.push({ mesh: portalRing, axis: 'x', speed: 1.4 });
 
-    // Animated capture ring on pad
     const flagPos = color === 0x00f6ff ? map.cyanFlagPos : map.orangeFlagPos;
     const padRingGeom = new THREE.RingGeometry(0.78, 0.96, 28);
     padRingGeom.rotateX(-Math.PI / 2);
@@ -511,7 +648,6 @@ export class ArenaRenderer {
   private buildSignatureLandmarks(map: MapDef): void {
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x1a2436, metalness: 0.65, roughness: 0.35 });
 
-    // Subtle centerline neon divider
     const midLine = new THREE.Mesh(
       new THREE.BoxGeometry(0.08, 0.03, map.height - 2.2),
       new THREE.MeshBasicMaterial({ color: map.accentColor, transparent: true, opacity: 0.32 })
@@ -520,7 +656,6 @@ export class ArenaRenderer {
     this.mapGroup.add(midLine);
 
     if (map.id === 'reactor-core') {
-      // Towering holographic fusion core + counter-rotating containment rings above central tier-2 deck!
       const coreBaseY = 2 * 0.55;
       const coreMat = new THREE.MeshBasicMaterial({
         color: 0xd088ff,
@@ -558,7 +693,6 @@ export class ArenaRenderer {
 
       this.mapGroup.add(ring1, ring2, crystal);
     } else if (map.id === 'neon-bridges') {
-      // Glowing plasma conduits slung beneath bridges + floating chasm buoys
       const conduitMat = new THREE.MeshBasicMaterial({
         color: 0x00f0ff,
         transparent: true,
@@ -571,13 +705,12 @@ export class ArenaRenderer {
         this.mapGroup.add(conduit);
       });
 
-      const buoyCoords = [
+      [
         { x: 7.2, z: 4.5 },
         { x: 7.2, z: 11.5 },
         { x: 18.8, z: 4.5 },
         { x: 18.8, z: 11.5 },
-      ];
-      buoyCoords.forEach((b, idx) => {
+      ].forEach((b, idx) => {
         const buoy = new THREE.Mesh(
           new THREE.OctahedronGeometry(0.32),
           new THREE.MeshBasicMaterial({ color: 0x00f6ff, transparent: true, opacity: 0.85 })
@@ -588,7 +721,6 @@ export class ArenaRenderer {
         this.mapGroup.add(buoy);
       });
     } else if (map.id === 'canyon-deck') {
-      // Overhead industrial gantry beams spanning northern & southern high sniper catwalks + radar masts
       const amberGlow = new THREE.MeshBasicMaterial({ color: 0xffaa00 });
       [1.2, 14.8].forEach((zPos) => {
         const span = new THREE.Mesh(new THREE.BoxGeometry(16, 0.24, 0.34), steelMat);
@@ -602,7 +734,6 @@ export class ArenaRenderer {
         this.mapGroup.add(span, strip, postL, postR);
       });
 
-      // Rotating radar dishes at midfield flank corners
       [
         { x: 13, z: 0.45 },
         { x: 13, z: 15.55 },
@@ -617,7 +748,6 @@ export class ArenaRenderer {
         this.mapGroup.add(dish);
       });
     } else if (map.id === 'boot-camp') {
-      // Sleek holographic simulation calibration arch at center
       const arch = new THREE.Mesh(
         new THREE.TorusGeometry(3.4, 0.06, 8, 32, Math.PI),
         new THREE.MeshBasicMaterial({ color: 0x00f6ff, transparent: true, opacity: 0.55 })
@@ -636,16 +766,16 @@ export class ArenaRenderer {
     const spec = CLASS_SPECS[unit.unitClass];
     const teamColor = unit.team === 'cyan' ? 0x00f6ff : 0xff7b00;
 
-    const shadowGeom = new THREE.CircleGeometry(spec.radius * 1.08, 16);
+    const shadowGeom = new THREE.CircleGeometry(spec.radius * 1.12, 16);
     shadowGeom.rotateX(-Math.PI / 2);
     const shadow = new THREE.Mesh(
       shadowGeom,
-      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.48, depthWrite: false })
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.5, depthWrite: false })
     );
     shadow.position.y = 0.03;
     group.add(shadow);
 
-    const selGeom = new THREE.RingGeometry(spec.radius * 1.18, spec.radius * 1.5, 24);
+    const selGeom = new THREE.RingGeometry(spec.radius * 1.2, spec.radius * 1.54, 24);
     selGeom.rotateX(-Math.PI / 2);
     const selectRing = new THREE.Mesh(
       selGeom,
@@ -656,23 +786,30 @@ export class ArenaRenderer {
     group.add(selectRing);
 
     const spriteMat = new THREE.SpriteMaterial({
-      map: this.sprites.units[unit.team][unit.unitClass].frames[0],
+      map: this.sprites.units[unit.team][unit.unitClass].idle[0],
       transparent: true,
       alphaTest: 0.1,
     });
     const sprite = new THREE.Sprite(spriteMat);
-    const spriteSize = unit.unitClass === 'heavy' ? 1.4 : unit.unitClass === 'sniper' ? 1.28 : 1.2;
+    const spriteSize = unit.unitClass === 'heavy' ? 1.5 : unit.unitClass === 'sniper' ? 1.38 : 1.3;
     sprite.scale.set(spriteSize, spriteSize, 1);
     sprite.position.y = spriteSize * 0.48;
     group.add(sprite);
 
-    const shieldMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.68, 12, 10),
-      new THREE.MeshBasicMaterial({ color: teamColor, transparent: true, opacity: 0.3, wireframe: true })
+    // Upgraded Hexagonal Aegis Shield Dome (translucent shell + crisp wireframe)
+    const shieldGroup = new THREE.Group();
+    const shieldOuter = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.74, 1),
+      new THREE.MeshBasicMaterial({ color: teamColor, transparent: true, opacity: 0.45, wireframe: true })
     );
-    shieldMesh.position.y = 0.58;
-    shieldMesh.visible = false;
-    group.add(shieldMesh);
+    const shieldInner = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.7, 1),
+      new THREE.MeshBasicMaterial({ color: teamColor, transparent: true, opacity: 0.14, depthWrite: false })
+    );
+    shieldGroup.add(shieldOuter, shieldInner);
+    shieldGroup.position.y = 0.62;
+    shieldGroup.visible = false;
+    group.add(shieldGroup);
 
     const beamGeom = new THREE.CylinderGeometry(0.1, 0.32, 6.4, 10, 1, true);
     const carrierBeam = new THREE.Mesh(
@@ -691,7 +828,7 @@ export class ArenaRenderer {
     group.add(carrierBeam);
 
     const hpBg = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.96, 0.135),
+      new THREE.PlaneGeometry(0.98, 0.14),
       new THREE.MeshBasicMaterial({ color: 0x070d17, side: THREE.DoubleSide })
     );
     hpBg.position.y = spriteSize + 0.18;
@@ -701,24 +838,19 @@ export class ArenaRenderer {
       color: unit.team === 'cyan' ? 0x00f6ff : 0xff7b00,
       side: THREE.DoubleSide,
     });
-    const hpFill = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.088), hpFillMat);
+    const hpFill = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.09), hpFillMat);
     hpFill.position.z = 0.005;
     hpBg.add(hpFill);
 
     const shieldBar = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.9, 0.045),
+      new THREE.PlaneGeometry(0.92, 0.045),
       new THREE.MeshBasicMaterial({ color: 0xc2ffff, side: THREE.DoubleSide })
     );
-    shieldBar.position.set(0, 0.068, 0.008);
+    shieldBar.position.set(0, 0.07, 0.008);
     shieldBar.visible = false;
     hpBg.add(shieldBar);
 
-    const pathLine = new THREE.Line(
-      new THREE.BufferGeometry(),
-      new THREE.LineBasicMaterial({ color: 0x00f6ff, transparent: true, opacity: 0.62 })
-    );
-    pathLine.visible = false;
-    this.fxGroup.add(pathLine);
+    const pathVis = unit.team === 'cyan' ? this.createPathVisual() : null;
 
     this.unitGroup.add(group);
     const vis: UnitVisual = {
@@ -727,13 +859,13 @@ export class ArenaRenderer {
       spriteMat,
       shadow,
       selectRing,
-      shieldMesh,
+      shieldGroup,
       carrierBeam,
       hpBg,
       hpFill,
       hpFillMat,
       shieldBar,
-      pathLine,
+      pathVis,
     };
     this.unitVisuals.set(unit.id, vis);
     return vis;
@@ -746,7 +878,6 @@ export class ArenaRenderer {
 
     const t = state.elapsed;
 
-    // Animate architectural landmarks
     for (const s of this.animatedSpinners) {
       s.mesh.rotation[s.axis] += s.speed * 0.016;
     }
@@ -761,7 +892,7 @@ export class ArenaRenderer {
     this.centerLight.intensity = 2.3 + Math.sin(t * 2.6) * 0.45;
     this.sprites.tiles.chasm.offset.set(t * 0.04, t * 0.02);
 
-    // Reactive stolen-flag alarm atmosphere!
+    // Reactive stolen-flag alarm atmosphere
     const cyanStolen = state.flags.cyan.status !== 'home';
     const orangeStolen = state.flags.orange.status !== 'home';
     const alarmActive = cyanStolen || orangeStolen || state.suddenDeath;
@@ -780,7 +911,6 @@ export class ArenaRenderer {
       }
     }
 
-    // Drift ambient chasm motes
     const moteAttr = this.moteGeom.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < this.moteData.length; i++) {
       const m = this.moteData[i];
@@ -790,15 +920,13 @@ export class ArenaRenderer {
     }
     moteAttr.needsUpdate = true;
 
-    // Track brightest active muzzle flash for dynamic weapon lighting
     let muzzleUnit: UnitState | null = null;
 
-    // Update units
     for (const unit of state.units) {
       const vis = this.ensureUnitVisual(unit);
       vis.group.visible = unit.alive;
       if (!unit.alive) {
-        vis.pathLine.visible = false;
+        if (vis.pathVis) vis.pathVis.group.visible = false;
         continue;
       }
 
@@ -807,20 +935,34 @@ export class ArenaRenderer {
       }
 
       const moving = Math.hypot(unit.vx, unit.vz) > 0.2;
-      const bounce = moving ? Math.abs(Math.sin(unit.animTime * 12)) * 0.09 : Math.sin(unit.animTime * 3) * 0.025;
+      const bounce =
+        unit.dashTimer > 0
+          ? 0.16
+          : moving
+            ? Math.abs(Math.sin(unit.animTime * 13)) * 0.08
+            : Math.sin(unit.animTime * 2.8) * 0.02;
       vis.group.position.set(unit.x, unit.y, unit.z);
 
+      // 5-State 24x24 Animation Selector
       const bank = this.sprites.units[unit.team][unit.unitClass];
       if (unit.hitFlash > 0) {
         vis.spriteMat.map = bank.flash;
+      } else if (unit.stunTimer > 0) {
+        vis.spriteMat.map = bank.stun;
+      } else if (unit.skillAnimTimer > 0) {
+        vis.spriteMat.map = bank.skill;
+      } else if (unit.attackAnimTimer > 0) {
+        vis.spriteMat.map = bank.attack;
+      } else if (moving) {
+        vis.spriteMat.map = bank.run[Math.floor(unit.animTime * 10) % bank.run.length];
       } else {
-        const frameIdx = moving ? Math.floor(unit.animTime * 7) % bank.frames.length : 0;
-        vis.spriteMat.map = bank.frames[frameIdx];
+        vis.spriteMat.map = bank.idle[Math.floor(unit.animTime * 2.4) % bank.idle.length];
       }
 
-      const baseScale = unit.unitClass === 'heavy' ? 1.4 : unit.unitClass === 'sniper' ? 1.28 : 1.2;
+      const baseScale = unit.unitClass === 'heavy' ? 1.5 : unit.unitClass === 'sniper' ? 1.38 : 1.3;
       const facingLeft = Math.cos(unit.facing) < -0.1;
-      vis.sprite.scale.set(facingLeft ? -baseScale : baseScale, baseScale, 1);
+      const skillPop = unit.skillAnimTimer > 0 ? 1.08 : 1.0;
+      vis.sprite.scale.set((facingLeft ? -baseScale : baseScale) * skillPop, baseScale * skillPop, 1);
       vis.sprite.position.y = baseScale * 0.48 + bounce;
 
       if (unit.stunTimer > 0) {
@@ -837,36 +979,27 @@ export class ArenaRenderer {
         vis.selectRing.scale.set(pulse, pulse, 1);
       }
 
-      vis.shieldMesh.visible = unit.shield > 0;
-      if (vis.shieldMesh.visible) vis.shieldMesh.rotation.y = t * 2.5;
+      vis.shieldGroup.visible = unit.shield > 0;
+      if (vis.shieldGroup.visible) {
+        vis.shieldGroup.rotation.y = t * 2.2;
+        vis.shieldGroup.rotation.x = Math.sin(t * 1.5) * 0.35;
+      }
       vis.carrierBeam.visible = unit.carryingFlag;
       if (vis.carrierBeam.visible) vis.carrierBeam.rotation.y = t * 2.0;
 
       vis.hpBg.quaternion.copy(this.camera.quaternion);
       const hpRatio = Math.max(0.01, unit.hp / unit.maxHp);
       vis.hpFill.scale.x = hpRatio;
-      vis.hpFill.position.x = -(1 - hpRatio) * 0.45;
+      vis.hpFill.position.x = -(1 - hpRatio) * 0.46;
       vis.shieldBar.visible = unit.shield > 0;
       if (unit.shield > 0) {
         const shRatio = Math.min(1, unit.shield / 85);
         vis.shieldBar.scale.x = shRatio;
-        vis.shieldBar.position.x = -(1 - shRatio) * 0.45;
+        vis.shieldBar.position.x = -(1 - shRatio) * 0.46;
       }
 
-      const showPath =
-        unit.team === 'cyan' &&
-        unit.selected &&
-        unit.path.length > 0 &&
-        (state.phase === 'playing' || state.phase === 'tutorial');
-      if (showPath) {
-        const pts: THREE.Vector3[] = [new THREE.Vector3(unit.x, unit.y + 0.12, unit.z)];
-        for (const wp of unit.path) {
-          pts.push(new THREE.Vector3(wp.x, getSurfaceHeight(state.map, wp.x, wp.z) + 0.12, wp.z));
-        }
-        vis.pathLine.geometry.setFromPoints(pts);
-        vis.pathLine.visible = true;
-      } else {
-        vis.pathLine.visible = false;
+      if (vis.pathVis) {
+        this.updateUnitPathVisual(state, unit, vis.pathVis, t);
       }
     }
 
@@ -878,7 +1011,6 @@ export class ArenaRenderer {
       this.muzzleLight.intensity = 0;
     }
 
-    // Update flags
     (['cyan', 'orange'] as Team[]).forEach((team) => {
       const flag = state.flags[team];
       const fvis = this.flagVisuals[team];
@@ -899,7 +1031,6 @@ export class ArenaRenderer {
       }
     });
 
-    // Update Tutorial Objective Beacon
     const beacon = state.tutorial?.beacon ?? null;
     if (beacon && state.phase === 'tutorial') {
       const h = getSurfaceHeight(state.map, beacon.x, beacon.z);
@@ -919,9 +1050,43 @@ export class ArenaRenderer {
     this.syncBeams(state);
     this.syncRings(state);
     this.syncOrderMarkers(state);
+    this.syncAfterimages(state);
     this.syncParticles(state);
 
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private syncAfterimages(state: MatchState): void {
+    const activeIds = new Set<number>();
+    for (const img of state.afterimages) {
+      activeIds.add(img.id);
+      let sp = this.afterimageSprites.get(img.id);
+      if (!sp) {
+        const mat = new THREE.SpriteMaterial({
+          map: this.sprites.units[img.team][img.unitClass].skill,
+          color: img.team === 'cyan' ? 0x00f6ff : 0xff851b,
+          transparent: true,
+          opacity: 0.6,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        sp = new THREE.Sprite(mat);
+        const s = 1.32;
+        sp.scale.set(img.facingLeft ? -s : s, s, 1);
+        sp.position.set(img.x, img.y + s * 0.48 + 0.12, img.z);
+        this.fxGroup.add(sp);
+        this.afterimageSprites.set(img.id, sp);
+      }
+      const alpha = Math.max(0, img.life / img.maxLife) * 0.58;
+      (sp.material as THREE.SpriteMaterial).opacity = alpha;
+    }
+    for (const [id, sp] of this.afterimageSprites.entries()) {
+      if (!activeIds.has(id)) {
+        this.fxGroup.remove(sp);
+        (sp.material as THREE.SpriteMaterial).dispose();
+        this.afterimageSprites.delete(id);
+      }
+    }
   }
 
   private syncProjectiles(state: MatchState): void {
@@ -1087,7 +1252,7 @@ export class ArenaRenderer {
     colAttr.needsUpdate = true;
   }
 
-  // ---- Tactical Camera Controls ----
+  // ---- Tactical Camera Controls (Manual < / > Orbit + Pan + Zoom + Reset) ----
 
   public panCamera(dx: number, dz: number): void {
     const cos = Math.cos(this.camYaw);
@@ -1104,12 +1269,6 @@ export class ArenaRenderer {
     this.updateCameraTransform();
   }
 
-  public cycleCameraAngle(): void {
-    this.camPresetIndex = (this.camPresetIndex + 1) % this.camPresets.length;
-    this.camYaw = this.camPresets[this.camPresetIndex];
-    this.updateCameraTransform();
-  }
-
   public zoomCamera(delta: number): void {
     this.camDist = Math.max(14, Math.min(33, this.camDist + delta));
     this.updateCameraTransform();
@@ -1118,7 +1277,6 @@ export class ArenaRenderer {
   public resetCamera(): void {
     this.camTarget.copy(this.defaultTarget);
     this.camYaw = 0;
-    this.camPresetIndex = 0;
     this.camDist = this.defaultDist;
     this.updateCameraTransform();
   }
@@ -1142,8 +1300,6 @@ export class ArenaRenderer {
     this.renderer.setSize(width, height);
     this.updateCameraTransform();
   }
-
-  // ---- Screen-to-World Picking & Box Selection ----
 
   public screenToGround(clientX: number, clientY: number): { x: number; z: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();

@@ -4,14 +4,13 @@ A **3v3 HD-2D Tactical Commander Capture-the-Flag** game written entirely in Typ
 
 ## Highlights
 
-- **Tactical Cyber-Command UI**: Asymmetric slanted obsidian HUD over a live 3D arena preview, procedural pixel unit portraits, and crisp 3D-projected floating combat popups (`-34`, `HI-GND`, `SHIELD`, `STUNNED!`, `KO!`).
+- **Bilingual English & 简体中文 Support**: Auto-detects browser language with a one-click `EN / 中文` toggle across the entire game, HUD, Round Statistics, and Commander VEX Boot Camp.
+- **Split MOBA/RTS Control HUD**: Compact bottom-left Squad Roster (`[Q] ALL` + `[1/2/3]`), bottom-center Active Ability Bar (cooldown sweep tiles + hover tooltips) with Quick Tactical Orders (`RAID FLAG`, `DEFEND`, `HOLD [H]`), and a collapsible `[?]` Controls Cheatsheet.
+- **24×24 5-State Pixel Units & Skill VFX**: Handcrafted procedural 24×24 sprites with `idle`, 4-frame `run`, `attack`, `skill`, and `stun` animations, hexagonal Aegis shield dome, twin-layer piercing Rail Snipe beam, and Jet-Scout holographic dash afterimages.
+- **Terrain-Hugging 3D Path Visualizer**: Animated flowing glowing cyan Move chevrons & destination rings plus pulsing red Attack lock-on trajectories.
 - **Commander VEX Boot Camp Tutorial**: Dedicated interactive 6-step training range where animated pixel Commander VEX teaches squad selection, high-ground deployment, focus-fire, class abilities, flag capture, and dropped-flag recovery.
-- **3 Signature Symmetric 3D Arenas** (+ Boot Camp Deck):
-  - **Neon Bridges** — Twin plasma chasms, under-bridge energy conduits, floating chasm buoys, and floodlight pylons.
-  - **Reactor Core** — Multi-tier fusion citadel with a rotating holographic energy core and containment rings.
-  - **Canyon Deck** — Sunken central trench under twin overhead industrial crane gantries and rotating radar towers.
-  - **Reactive Atmosphere** — Corner alarm pylons and arena accent lighting dynamically pulse when a flag is stolen or in Sudden Death.
-- **Live Round Statistics (`Hold TAB`)**: Full 6-unit combat telemetry (Captures, Returns, KOs, Deaths, Damage Dealt, Damage Shielded, Abilities Used), auto-calculated MVP badge, and chronological Flag Event Log.
+- **3 Signature Symmetric 3D Arenas** (+ Boot Camp Deck) with reactive stolen-flag alarm lighting.
+- **Live Round Statistics (`Hold TAB`)**: Full 6-unit combat telemetry (Captures, Returns, KOs, Deaths, Damage Dealt, Damage Shielded, Abilities Used), MVP badge, and chronological Flag Event Log.
 
 ## Controls
 
@@ -21,9 +20,10 @@ A **3v3 HD-2D Tactical Commander Capture-the-Flag** game written entirely in Typ
 | `Left Click` / `Box Drag` / `1` `2` `3` | Select individual unit(s) (`Shift` to add) |
 | `Right Click` | Move, focus-fire enemy, or grab/return flag |
 | `Space` or `F` (or `Z` / `X` / `C`) | Trigger active tactical ability |
+| `H` | Hold current position |
 | `Hold TAB` | View live Round Statistics & Flag Event Log |
 | `W A S D` / `Arrow Keys` / `Middle Drag` | Pan camera |
-| `<` / `>` (`,` / `.`) · `E` · `R` · `Scroll` | Orbit · Cycle Preset Angle · Reset · Zoom |
+| `<` / `>` (`,` / `.`) · `Scroll` · `R` | Orbit · Zoom · Reset camera |
 
 ## Architecture
 
