@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FLAG WAR — 3v3 HD-2D Tactical CTF</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="viewport"></div>
+      <div id="selection-box"></div>
+
+      <!-- Top Match HUD -->
+      <header id="hud-top" class="hidden">
+        <div class="team-panel cyan">
+          <div class="team-label">CYAN SQUAD</div>
+          <div class="team-score" id="score-cyan">0</div>
+          <div class="flag-badge" id="flag-cyan">FLAG: HOME</div>
+        </div>
+
+        <div class="center-panel">
+          <div class="timer" id="match-timer">03:00</div>
+          <div class="map-pill" id="hud-map-name">NEON BRIDGES</div>
+        </div>
+
+        <div class="team-panel orange">
+          <div class="flag-badge" id="flag-orange">FLAG: HOME</div>
+          <div class="team-score" id="score-orange">0</div>
+          <div class="team-label">ORANGE AI</div>
+        </div>
+
+        <div class="top-controls">
+          <button id="btn-sfx" class="icon-btn active" title="Toggle Sound Effects">SFX ON</button>
+          <button id="btn-bgm" class="icon-btn active" title="Toggle Chiptune Music">BGM ON</button>
+          <button id="btn-cam" class="icon-btn" title="Reset Camera (R)">CAM</button>
+          <button id="btn-menu" class="icon-btn danger" title="Return to Menu">MENU</button>
+        </div>
+      </header>
+
+      <!-- Tactical Event Banner -->
+      <div id="event-banner" class="hidden"></div>
+
+      <!-- Bottom Squad Command Deck -->
+      <footer id="hud-bottom" class="hidden">
+        <div id="squad-cards"></div>
+        <div class="controls-bar">
+          <span><b>LMB / Drag / 1-3 / Tab</b> Select</span>
+          <span><b>RMB</b> Move / Attack / Flag</span>
+          <span><b>Space / F</b> Ability (or <b>Z/X/C</b>)</span>
+          <span><b>WASD / Wheel / Q-E</b> Camera · <b>R</b> Reset</span>
+        </div>
+      </footer>
+
+      <!-- Start Menu Overlay (over live 3D arena) -->
+      <section id="overlay-menu" class="overlay">
+        <div class="modal-card">
+          <div class="eyebrow">3v3 HD-2D TACTICAL COMMANDER</div>
+          <h1 class="game-title">FLAG<span>WAR</span></h1>
+          <p class="subtitle">
+            Command your 3-unit sci-fi squad in real time. Steal enemy flags, defend your base, and hold the lead when the 3-minute clock hits zero.
+          </p>
+
+          <div class="section-label">SELECT 3D ARENA</div>
+          <div id="map-picker" class="picker-grid"></div>
+
+          <div class="section-label">ENEMY AI DIFFICULTY</div>
+          <div id="diff-picker" class="diff-row">
+            <button class="diff-btn" data-diff="easy">EASY</button>
+            <button class="diff-btn active" data-diff="normal">NORMAL</button>
+            <button class="diff-btn" data-diff="hard">HARD</button>
+          </div>
+
+          <div class="squad-preview">
+            <div><b class="c-cyan">[1] HEAVY</b> · High HP · <i>Aegis Bash</i> (Shield + Stun)</div>
+            <div><b class="c-cyan">[2] SNIPER</b> · Long Range · <i>Rail Snipe</i> (Piercing Beam)</div>
+            <div><b class="c-cyan">[3] SCOUT</b> · Fast Raider · <i>Jet Dash</i> (Speed Burst)</div>
+          </div>
+
+          <button id="btn-start" class="primary-btn">DEPLOY SQUAD</button>
+        </div>
+      </section>
+
+      <!-- Game Over Overlay -->
+      <section id="overlay-gameover" class="overlay hidden">
+        <div class="modal-card compact">
+          <div id="result-eyebrow" class="eyebrow">MATCH COMPLETE</div>
+          <h2 id="result-title" class="result-title">VICTORY</h2>
+          <div id="result-score" class="result-score">3 — 1</div>
+          <div id="result-stats" class="stats-table"></div>
+          <div class="gameover-actions">
+            <button id="btn-rematch" class="primary-btn">REMATCH</button>
+            <button id="btn-back-menu" class="secondary-btn">ARENA SELECT</button>
+          </div>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
