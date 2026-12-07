@@ -112,7 +112,7 @@ export interface Vec2 {
 }
 
 export interface UnitOrder {
-  type: 'idle' | 'move' | 'attack' | 'flag';
+  type: 'idle' | 'move' | 'attack' | 'flag' | 'hold';
   targetX: number;
   targetZ: number;
   targetUnitId?: string;
@@ -161,6 +161,8 @@ export interface UnitState {
   animTime: number;
   hitFlash: number;
   muzzleFlash: number;
+  attackAnimTimer: number;
+  skillAnimTimer: number;
   stats: UnitStats;
 }
 
@@ -230,6 +232,18 @@ export interface OrderMarkerFX {
   y: number;
   z: number;
   color: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface AfterimageFX {
+  id: number;
+  team: Team;
+  unitClass: UnitClass;
+  x: number;
+  y: number;
+  z: number;
+  facingLeft: boolean;
   life: number;
   maxLife: number;
 }
@@ -307,6 +321,7 @@ export interface MatchState {
   beams: BeamFX[];
   rings: RingFX[];
   orderMarkers: OrderMarkerFX[];
+  afterimages: AfterimageFX[];
   particles: ParticleFX[];
   popups: PopupFX[];
   timeline: FlagTimelineEvent[];

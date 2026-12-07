@@ -15,8 +15,8 @@
       <header id="hud-top" class="hidden">
         <div class="wing-panel cyan">
           <div class="wing-meta">
-            <span class="wing-code">UNIT-01</span>
-            <span class="wing-title">CYAN SQUAD</span>
+            <span class="wing-code" id="lbl-unit01">UNIT-01</span>
+            <span class="wing-title" id="lbl-cyan-squad">CYAN SQUAD</span>
           </div>
           <div class="wing-score" id="score-cyan">0</div>
           <div class="flag-pill" id="flag-cyan">FLAG SECURE</div>
@@ -26,7 +26,7 @@
           <div class="clock-time" id="match-timer">03:00</div>
           <div class="clock-sub">
             <span id="hud-map-name">NEON BRIDGES</span>
-            <span class="tab-chip">HOLD [TAB] STATS</span>
+            <span class="tab-chip" id="lbl-hold-tab">HOLD [TAB] STATS</span>
           </div>
         </div>
 
@@ -34,18 +34,28 @@
           <div class="flag-pill" id="flag-orange">FLAG SECURE</div>
           <div class="wing-score" id="score-orange">0</div>
           <div class="wing-meta right">
-            <span class="wing-code">HOSTILE AI</span>
-            <span class="wing-title">ORANGE CORP</span>
+            <span class="wing-code" id="lbl-hostile-ai">HOSTILE AI</span>
+            <span class="wing-title" id="lbl-orange-corp">ORANGE CORP</span>
           </div>
         </div>
 
         <div class="top-utility">
-          <button id="btn-sfx" class="util-btn active" title="Toggle Sound Effects">SFX</button>
-          <button id="btn-bgm" class="util-btn active" title="Toggle Dynamic Synth Music">BGM</button>
-          <button id="btn-cam" class="util-btn" title="Cycle Camera Angle (E)">ANGLE</button>
-          <button id="btn-menu" class="util-btn danger" title="Return to Command Menu">EXIT</button>
+          <button id="btn-lang-hud" class="util-btn accent" title="Switch Language">中文</button>
+          <button id="btn-sfx" class="util-btn active">SFX</button>
+          <button id="btn-bgm" class="util-btn active">BGM</button>
+          <button id="btn-help" class="util-btn" title="Controls">?</button>
+          <button id="btn-menu" class="util-btn danger">EXIT</button>
         </div>
       </header>
+
+      <!-- Collapsible Controls Cheatsheet Popover -->
+      <aside id="help-popover" class="help-popover hidden">
+        <div class="help-header">
+          <span id="lbl-help-title">TACTICAL CONTROLS</span>
+          <button id="btn-help-close" class="help-close">×</button>
+        </div>
+        <div id="help-rows" class="help-rows"></div>
+      </aside>
 
       <!-- Tactical Event Callout Banner -->
       <div id="event-banner" class="hidden">
@@ -65,7 +75,7 @@
         <div class="tut-body">
           <div class="cmdr-frame">
             <img id="cmdr-avatar" class="pixel-art" alt="Commander VEX" />
-            <div class="cmdr-name">CMDR. VEX</div>
+            <div class="cmdr-name" id="lbl-cmdr-name">CMDR. VEX</div>
             <div class="waveform" id="cmdr-wave">
               <span></span><span></span><span></span><span></span><span></span>
             </div>
@@ -81,31 +91,50 @@
         </div>
       </aside>
 
-      <!-- Bottom Squad Command Deck -->
-      <footer id="hud-bottom" class="hidden">
-        <div class="deck-row">
-          <button id="btn-select-all" class="all-btn" title="Select All Units (Q)">
-            <span class="all-key">Q</span>
-            <span class="all-lbl">ALL<br />SQUAD</span>
+      <!-- Rewritten Split Modern MOBA/RTS Control HUD -->
+      <!-- Bottom-Left: Compact Angled Squad Roster -->
+      <aside id="hud-roster" class="hidden">
+        <div class="roster-head">
+          <span id="lbl-roster-title">SQUAD</span>
+          <button id="btn-select-all" class="roster-all-btn" title="Q">
+            <b>Q</b> <span id="lbl-all-squad">ALL</span>
           </button>
-          <div id="squad-cards"></div>
         </div>
-        <div class="keybind-strip">
-          <span><b>Q</b> All</span>
-          <span><b>1-3 / Drag</b> Select</span>
-          <span><b>RMB</b> Move / Attack</span>
-          <span><b>Space / F / Z-X-C</b> Abilities</span>
-          <span><b>Hold TAB</b> Stats</span>
-          <span><b>WASD / &lt;&gt; / E / R</b> Camera</span>
+        <div id="squad-roster-list" class="roster-list"></div>
+      </aside>
+
+      <!-- Bottom-Center: Dedicated Active Ability & Tactical Command Bar -->
+      <section id="hud-command-bar" class="hidden">
+        <div class="cmd-section">
+          <div class="cmd-section-label" id="lbl-active-skills">ACTIVE ABILITIES</div>
+          <div id="skill-slots" class="skill-slots"></div>
         </div>
-      </footer>
+        <div class="cmd-divider"></div>
+        <div class="cmd-section">
+          <div class="cmd-section-label" id="lbl-quick-orders">TACTICAL ORDERS</div>
+          <div class="quick-order-btns">
+            <button id="btn-order-raid" class="order-btn raid">
+              <span class="order-ico">⚑</span>
+              <span id="lbl-order-raid">RAID FLAG</span>
+            </button>
+            <button id="btn-order-defend" class="order-btn defend">
+              <span class="order-ico">◈</span>
+              <span id="lbl-order-defend">DEFEND</span>
+            </button>
+            <button id="btn-order-hold" class="order-btn hold">
+              <span class="order-ico">■</span>
+              <span id="lbl-order-hold">HOLD [H]</span>
+            </button>
+          </div>
+        </div>
+      </section>
 
       <!-- Hold TAB Live Round Statistics Overlay -->
       <section id="overlay-stats" class="stats-overlay hidden">
         <div class="stats-modal">
           <div class="stats-top">
             <div>
-              <div class="eyebrow">TACTICAL TELEMETRY // ROUND STATISTICS</div>
+              <div class="eyebrow" id="lbl-stats-eyebrow">TACTICAL TELEMETRY // ROUND STATISTICS</div>
               <div class="stats-headline" id="stats-headline">CYAN 0 — 0 ORANGE</div>
             </div>
             <div class="stats-meta-right">
@@ -117,43 +146,35 @@
           <div class="stats-grid-wrap">
             <table class="telemetry-table">
               <thead>
-                <tr>
-                  <th>OPERATIVE</th>
-                  <th>CAP</th>
-                  <th>RET</th>
-                  <th>KO</th>
-                  <th>DEATHS</th>
-                  <th>DMG</th>
-                  <th>SHIELDED</th>
-                  <th>SKILLS</th>
-                </tr>
+                <tr id="stats-thead-row"></tr>
               </thead>
               <tbody id="stats-tbody"></tbody>
             </table>
 
             <div class="timeline-box">
-              <div class="timeline-title">FLAG EVENT LOG</div>
+              <div class="timeline-title" id="lbl-flag-event-log">FLAG EVENT LOG</div>
               <div id="stats-timeline" class="timeline-list"></div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Asymmetric Cyber-Command Main Menu (Live 3D Arena Background) -->
+      <!-- Asymmetric Cyber-Command Main Menu -->
       <section id="overlay-menu" class="menu-shell">
         <aside class="command-dock">
           <div class="dock-accent-bar"></div>
           <div class="dock-inner">
-            <div class="eyebrow">SECTOR CTF // 3v3 TACTICAL COMMANDER</div>
+            <div class="menu-top-row">
+              <div class="eyebrow" id="lbl-menu-eyebrow">SECTOR CTF // 3v3 TACTICAL COMMANDER</div>
+              <button id="btn-lang-menu" class="lang-toggle-btn">中文</button>
+            </div>
             <h1 class="brand-title">FLAG<span>//</span>WAR</h1>
-            <p class="brand-copy">
-              Real-time HD-2D squad tactics. Outmaneuver rival AI across elevated sci-fi arenas, trigger class abilities, and capture the most flags in 3 minutes.
-            </p>
+            <p class="brand-copy" id="lbl-brand-copy"></p>
 
-            <div class="dock-label">01 // SELECT BATTLE ARENA</div>
+            <div class="dock-label" id="lbl-select-arena">01 // SELECT BATTLE ARENA</div>
             <div id="map-picker" class="arena-list"></div>
 
-            <div class="dock-label">02 // RIVAL AI COMMANDER</div>
+            <div class="dock-label" id="lbl-rival-ai">02 // RIVAL AI COMMANDER</div>
             <div id="diff-picker" class="diff-row">
               <button class="diff-btn" data-diff="easy">RECRUIT</button>
               <button class="diff-btn active" data-diff="normal">VETERAN</button>
@@ -164,14 +185,17 @@
               <button id="btn-start" class="primary-btn">DEPLOY 3v3 MATCH</button>
               <button id="btn-tutorial" class="tutorial-btn">
                 <img id="menu-cmdr-icon" class="pixel-art mini-cmdr" alt="" />
-                <span>BOOT CAMP TUTORIAL <small>Guided by CMDR. VEX</small></span>
+                <span>
+                  <span id="lbl-bootcamp-title">BOOT CAMP TUTORIAL</span>
+                  <small id="lbl-bootcamp-sub">Guided by CMDR. VEX</small>
+                </span>
               </button>
             </div>
           </div>
         </aside>
 
         <div class="live-sector-badge">
-          <div class="sector-kicker">LIVE 3D ARENA PREVIEW</div>
+          <div class="sector-kicker" id="lbl-live-preview">LIVE 3D ARENA PREVIEW</div>
           <div id="preview-sector-name" class="sector-name">NEON BRIDGES</div>
           <div id="preview-sector-tag" class="sector-sub">ORBITAL SPAN</div>
         </div>
@@ -191,21 +215,12 @@
           <div class="stats-grid-wrap">
             <table class="telemetry-table">
               <thead>
-                <tr>
-                  <th>OPERATIVE</th>
-                  <th>CAP</th>
-                  <th>RET</th>
-                  <th>KO</th>
-                  <th>DEATHS</th>
-                  <th>DMG</th>
-                  <th>SHIELDED</th>
-                  <th>SKILLS</th>
-                </tr>
+                <tr id="gameover-thead-row"></tr>
               </thead>
               <tbody id="gameover-tbody"></tbody>
             </table>
             <div class="timeline-box">
-              <div class="timeline-title">MATCH FLAG LOG</div>
+              <div class="timeline-title" id="lbl-match-flag-log">MATCH FLAG LOG</div>
               <div id="gameover-timeline" class="timeline-list"></div>
             </div>
           </div>
