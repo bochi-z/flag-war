@@ -14,21 +14,35 @@ import {
 import { MAP_CATALOG, checkLineOfSight, findPath, getSurfaceHeight, isWalkable } from './maps';
 import { EnemyCommanderAI } from './ai';
 import { SoundEngine } from './audio';
+import { TutorialDirector } from './tutorial';
 
 const SQUAD_ORDER: UnitClass[] = ['heavy', 'sniper', 'scout'];
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
 
 export class GameEngine {
   public state: MatchState;
   private ai = new EnemyCommanderAI();
+  private tutorialDirector: TutorialDirector;
   private nextId = 1;
   private sound: SoundEngine;
 
   constructor(sound: SoundEngine) {
     this.sound = sound;
+    this.tutorialDirector = new TutorialDirector(sound);
     this.state = this.createFreshState('neon-bridges', 'normal', 'menu');
   }
 
-  public createFreshState(mapId: MapId, difficulty: Difficulty, phase: 'menu' | 'playing'): MatchState {
+  public createFreshState(
+    mapId: MapId,
+    difficulty: Difficulty,
+    phase: 'menu' | 'playing' | 'tutorial'
+  ): MatchState {
     const map = MAP_CATALOG[mapId];
     const units: UnitState[] = [];
 
@@ -70,8 +84,15 @@ export class GameEngine {
           animTime: idx * 0.7,
           hitFlash: 0,
           muzzleFlash: 0,
-          kills: 0,
-          captures: 0,
+          stats: {
+            kills: 0,
+            deaths: 0,
+            captures: 0,
+            flagReturns: 0,
+            damageDealt: 0,
+            damageBlocked: 0,
+            abilitiesUsed: 0,
+          },
         });
       });
     };
@@ -115,8 +136,15 @@ export class GameEngine {
       projectiles: [],
       beams: [],
       rings: [],
+      orderMarkers: [],
       particles: [],
-      banner: phase === 'playing' ? { text: 'CAPTURE THE ENEMY FLAG!', color: '#00f6ff', timer: 2.6 } : null,
+      popups: [],
+      timeline: [],
+      banner:
+        phase === 'playing'
+          ? { text: 'CAPTURE THE ENEMY FLAG', subtext: 'HOLD [TAB] FOR LIVE STATS · [Q] SELECT ALL', color: '#00f6ff', timer: 3.0 }
+          : null,
+      tutorial: null,
       elapsed: 0,
     };
   }
@@ -125,6 +153,16 @@ export class GameEngine {
     this.ai.reset();
     this.state = this.createFreshState(mapId, difficulty, 'playing');
     this.sound.unlock();
+    this.sound.setIntensity(false);
+    this.sound.startMusic();
+  }
+
+  public startTutorial(): void {
+    this.ai.reset();
+    this.state = this.createFreshState('boot-camp', 'easy', 'tutorial');
+    this.state.tutorial = this.tutorialDirector.initState(this.state);
+    this.sound.unlock();
+    this.sound.setIntensity(false);
     this.sound.startMusic();
   }
 
@@ -201,16 +239,37 @@ export class GameEngine {
       this.commandUnitMove(unit, worldX + off.dx, worldZ + off.dz);
     });
 
-    this.spawnRing(worldX, getSurfaceHeight(this.state.map, worldX, worldZ) + 0.06, worldZ, 0.85, 0x00f6ff, 0.35);
-    this.sound.playOrder();
+    const h = getSurfaceHeight(this.state.map, worldX, worldZ);
+    this.spawnRing(worldX, h + 0.06, worldZ, 0.9, 0x00f6ff, 0.36);
+    this.state.orderMarkers.push({
+      id: this.nextId++,
+      kind: 'move',
+      x: worldX,
+      y: h + 0.14,
+      z: worldZ,
+      color: 0x00f6ff,
+      life: 0.55,
+      maxLife: 0.55,
+    });
+    this.sound.playOrder(false);
   }
 
   public commandSelectedAttack(targetUnit: UnitState): void {
     const selected = this.getPlayerUnits().filter((u) => u.selected && u.alive);
     if (selected.length === 0) return;
     selected.forEach((u) => this.commandUnitAttack(u, targetUnit));
-    this.spawnRing(targetUnit.x, targetUnit.y + 0.08, targetUnit.z, 1.0, 0xff4433, 0.4);
-    this.sound.playOrder();
+    this.spawnRing(targetUnit.x, targetUnit.y + 0.08, targetUnit.z, 1.15, 0xff4433, 0.42);
+    this.state.orderMarkers.push({
+      id: this.nextId++,
+      kind: 'attack',
+      x: targetUnit.x,
+      y: targetUnit.y + 0.12,
+      z: targetUnit.z,
+      color: 0xff4433,
+      life: 0.65,
+      maxLife: 0.65,
+    });
+    this.sound.playOrder(true);
   }
 
   public commandUnitMove(unit: UnitState, x: number, z: number): void {
@@ -248,24 +307,25 @@ export class GameEngine {
     if (!unit.alive || unit.abilityCooldown > 0 || unit.stunTimer > 0) return false;
     const spec = CLASS_SPECS[unit.unitClass];
     unit.abilityCooldown = spec.abilityCooldown;
+    unit.stats.abilitiesUsed += 1;
     const teamColor = unit.team === 'cyan' ? 0x00f6ff : 0xff7b00;
 
     if (unit.unitClass === 'heavy') {
-      // Aegis Bash: energy shield + radial shockwave knockback & stun
       unit.shield = 85;
       unit.shieldTimer = 3.5;
-      this.spawnRing(unit.x, unit.y + 0.25, unit.z, 2.8, teamColor, 0.42);
-      this.spawnBurst(unit.x, unit.y + 0.4, unit.z, teamColor, 14, 4.5);
+      this.spawnRing(unit.x, unit.y + 0.25, unit.z, 2.95, teamColor, 0.45);
+      this.spawnBurst(unit.x, unit.y + 0.4, unit.z, teamColor, 18, 5.2);
+      this.spawnPopup(unit.x, unit.y + 1.35, unit.z, 'AEGIS SHIELD', '#8cffff', 1.0);
 
       for (const enemy of this.state.units) {
         if (!enemy.alive || enemy.team === unit.team) continue;
         const dx = enemy.x - unit.x;
         const dz = enemy.z - unit.z;
         const d = Math.hypot(dx, dz);
-        if (d <= 2.85) {
-          this.applyDamage(enemy, 30, unit);
+        if (d <= 2.9) {
+          this.applyDamage(enemy, 30, unit, 'BASH');
           enemy.stunTimer = Math.max(enemy.stunTimer, 1.25);
-          // Knockback nudge if walkable
+          this.spawnPopup(enemy.x, enemy.y + 1.55, enemy.z, 'STUNNED!', '#ffdd44', 1.05);
           if (d > 0.05) {
             const nx = enemy.x + (dx / d) * 0.9;
             const nz = enemy.z + (dz / d) * 0.9;
@@ -281,7 +341,6 @@ export class GameEngine {
     }
 
     if (unit.unitClass === 'sniper') {
-      // Rail Snipe: instant piercing hyper-beam aimed at best enemy in range or facing direction
       const target = this.pickBestCombatTarget(unit, 13.0, true);
       let dirX = Math.cos(unit.facing);
       let dirZ = Math.sin(unit.facing);
@@ -298,7 +357,6 @@ export class GameEngine {
       let endX = unit.x + dirX * maxLen;
       let endZ = unit.z + dirZ * maxLen;
 
-      // Stop beam only at solid tall walls (pierces barriers!)
       const steps = 40;
       for (let i = 1; i <= steps; i++) {
         const t = (i / steps) * maxLen;
@@ -328,13 +386,12 @@ export class GameEngine {
         x2: endX,
         y2: getSurfaceHeight(this.state.map, endX, endZ) + 0.55,
         z2: endZ,
-        color: unit.team === 'cyan' ? 0x66ffff : 0xffaa33,
-        life: 0.34,
-        maxLife: 0.34,
-        width: 0.14,
+        color: unit.team === 'cyan' ? 0x8cffff : 0xffbb44,
+        life: 0.38,
+        maxLife: 0.38,
+        width: 0.16,
       });
 
-      // Hit every enemy along the rail line
       for (const enemy of this.state.units) {
         if (!enemy.alive || enemy.team === unit.team) continue;
         const ex = enemy.x - unit.x;
@@ -343,16 +400,16 @@ export class GameEngine {
         if (proj < 0 || proj > actualLen) continue;
         const perp = Math.abs(ex * -dirZ + ez * dirX);
         if (perp <= 0.72) {
-          this.applyDamage(enemy, 70, unit);
-          this.spawnBurst(enemy.x, enemy.y + 0.5, enemy.z, 0xffffff, 10, 5.0);
+          this.applyDamage(enemy, 70, unit, 'RAIL!');
+          this.spawnBurst(enemy.x, enemy.y + 0.5, enemy.z, 0xffffff, 14, 5.5);
         }
       }
-      unit.muzzleFlash = 0.2;
+      unit.muzzleFlash = 0.24;
       this.sound.playAbility('sniper');
       return true;
     }
 
-    // Jet-Scout: Jet Dash surge along current path / facing
+    // Jet-Scout: Jet Dash
     let dx = Math.cos(unit.facing);
     let dz = Math.sin(unit.facing);
     if (unit.path.length > 0) {
@@ -369,8 +426,9 @@ export class GameEngine {
     unit.dashDirX = dx;
     unit.dashDirZ = dz;
     unit.facing = Math.atan2(dz, dx);
-    this.spawnRing(unit.x, unit.y + 0.2, unit.z, 1.35, teamColor, 0.28);
-    this.spawnBurst(unit.x, unit.y + 0.35, unit.z, teamColor, 10, 3.8);
+    this.spawnRing(unit.x, unit.y + 0.2, unit.z, 1.45, teamColor, 0.3);
+    this.spawnBurst(unit.x, unit.y + 0.35, unit.z, teamColor, 14, 4.2);
+    this.spawnPopup(unit.x, unit.y + 1.25, unit.z, 'JET DASH', '#78ffff', 0.9);
     this.sound.playAbility('scout');
     return true;
   }
@@ -384,8 +442,7 @@ export class GameEngine {
       if (this.state.banner.timer <= 0) this.state.banner = null;
     }
 
-    if (this.state.phase !== 'playing') {
-      // Gentle idle animation in menu/gameover
+    if (this.state.phase === 'menu' || this.state.phase === 'gameover') {
       for (const u of this.state.units) {
         u.animTime += clampedDt;
       }
@@ -393,47 +450,55 @@ export class GameEngine {
       return;
     }
 
-    // Match timer & Sudden Death
-    if (!this.state.suddenDeath) {
-      this.state.timeRemaining -= clampedDt;
-      if (this.state.timeRemaining <= 0) {
-        this.state.timeRemaining = 0;
-        if (this.state.scores.cyan !== this.state.scores.orange) {
-          this.finishMatch(this.state.scores.cyan > this.state.scores.orange ? 'cyan' : 'orange');
-          return;
-        } else {
-          this.state.suddenDeath = true;
-          this.showBanner('SUDDEN DEATH! NEXT FLAG WINS!', '#ffdd33', 3.5);
-          this.sound.playFlagPickup();
+    const isTutorial = this.state.phase === 'tutorial';
+
+    // Adaptive soundtrack intensity (escalates when any flag is out or Sudden Death!)
+    const urgent =
+      this.state.suddenDeath ||
+      this.state.flags.cyan.status !== 'home' ||
+      this.state.flags.orange.status !== 'home';
+    this.sound.setIntensity(urgent);
+
+    // Match timer & Sudden Death (standard 3v3 match only)
+    if (!isTutorial) {
+      if (!this.state.suddenDeath) {
+        this.state.timeRemaining -= clampedDt;
+        if (this.state.timeRemaining <= 0) {
+          this.state.timeRemaining = 0;
+          if (this.state.scores.cyan !== this.state.scores.orange) {
+            this.finishMatch(this.state.scores.cyan > this.state.scores.orange ? 'cyan' : 'orange');
+            return;
+          } else {
+            this.state.suddenDeath = true;
+            this.showBanner('SUDDEN DEATH', 'NEXT CAPTURE WINS THE MATCH!', '#ffdd33', 3.6);
+            this.sound.playFlagPickup();
+          }
         }
       }
+
+      // Enemy Commander AI
+      this.ai.update(this.state, clampedDt, {
+        commandMove: (u, x, z) => this.commandUnitMove(u, x, z),
+        commandAttack: (u, t) => this.commandUnitAttack(u, t),
+        triggerAbility: (u) => this.triggerUnitAbility(u),
+      });
+    } else {
+      this.tutorialDirector.update(this.state, clampedDt);
     }
 
-    // Update enemy tactical AI
-    this.ai.update(this.state, clampedDt, {
-      commandMove: (u, x, z) => this.commandUnitMove(u, x, z),
-      commandAttack: (u, t) => this.commandUnitAttack(u, t),
-      triggerAbility: (u) => this.triggerUnitAbility(u),
-    });
-
-    // Update all units
     for (const unit of this.state.units) {
       this.updateUnit(unit, clampedDt);
     }
 
-    // Soft separation between alive units so squads stay crisp and readable
     this.resolveUnitSeparation(clampedDt);
-
-    // Update flags & scoring
     this.updateFlags(clampedDt);
-
-    // Update projectiles & FX
     this.updateProjectiles(clampedDt);
     this.updateTransientFx(clampedDt);
   }
 
   private updateUnit(unit: UnitState, dt: number): void {
     if (!unit.alive) {
+      if (this.state.phase === 'tutorial' && unit.team === 'orange') return;
       unit.respawnTimer -= dt;
       if (unit.respawnTimer <= 0) {
         const spawns = unit.team === 'cyan' ? this.state.map.cyanSpawns : this.state.map.orangeSpawns;
@@ -451,7 +516,7 @@ export class GameEngine {
         unit.order = { type: 'idle', targetX: sp.x, targetZ: sp.z };
         unit.path = [];
         const col = unit.team === 'cyan' ? 0x00f6ff : 0xff7b00;
-        this.spawnRing(unit.x, unit.y + 0.1, unit.z, 1.2, col, 0.45);
+        this.spawnRing(unit.x, unit.y + 0.1, unit.z, 1.3, col, 0.45);
       }
       return;
     }
@@ -476,7 +541,6 @@ export class GameEngine {
 
     const spec = CLASS_SPECS[unit.unitClass];
 
-    // Refresh attack-order tracking
     if (unit.order.type === 'attack' && unit.order.targetUnitId) {
       const target = this.state.units.find((u) => u.id === unit.order.targetUnitId);
       if (!target || !target.alive) {
@@ -497,7 +561,6 @@ export class GameEngine {
       }
     }
 
-    // Movement
     let speed = spec.speed;
     if (unit.carryingFlag) speed *= FLAG_CARRIER_SPEED_MULT;
 
@@ -521,19 +584,18 @@ export class GameEngine {
       }
       moveX = unit.dashDirX;
       moveZ = unit.dashDirZ;
-      // Thruster trail particles
-      if (Math.random() < 0.7) {
+      if (Math.random() < 0.85) {
         this.state.particles.push({
           x: unit.x,
-          y: unit.y + 0.35,
+          y: unit.y + 0.38,
           z: unit.z,
-          vx: -moveX * 1.4 + (Math.random() - 0.5),
-          vy: 0.6 + Math.random() * 0.5,
-          vz: -moveZ * 1.4 + (Math.random() - 0.5),
+          vx: -moveX * 1.8 + (Math.random() - 0.5),
+          vy: 0.7 + Math.random() * 0.5,
+          vz: -moveZ * 1.8 + (Math.random() - 0.5),
           color: unit.team === 'cyan' ? 0x00f6ff : 0xff8800,
-          life: 0.25,
-          maxLife: 0.25,
-          size: 0.12,
+          life: 0.28,
+          maxLife: 0.28,
+          size: 0.14,
         });
       }
     } else if (unit.path.length > 0) {
@@ -575,7 +637,7 @@ export class GameEngine {
 
     unit.y = getSurfaceHeight(this.state.map, unit.x, unit.z);
 
-    // Auto-fire combat (even while moving or idle!)
+    // Training drone in tutorial fires weak slow shots so player units stay safe
     if (unit.fireCooldown <= 0) {
       const target = this.pickBestCombatTarget(unit, spec.range, false);
       if (target) {
@@ -585,7 +647,6 @@ export class GameEngine {
   }
 
   private pickBestCombatTarget(unit: UnitState, range: number, ignoreCover: boolean): UnitState | null {
-    // Prefer focus-fire order target if valid & in range
     if (unit.order.type === 'attack' && unit.order.targetUnitId) {
       const forced = this.state.units.find((u) => u.id === unit.order.targetUnitId && u.alive);
       if (forced) {
@@ -605,7 +666,6 @@ export class GameEngine {
       if (d > range) continue;
       const los = checkLineOfSight(this.state.map, unit.x, unit.z, enemy.x, enemy.z);
       if (!los.clear) continue;
-      // Prioritize flag carrier strongly
       const priorityScore = d - (enemy.carryingFlag ? 4.0 : 0);
       if (priorityScore < bestScore) {
         bestScore = priorityScore;
@@ -617,8 +677,9 @@ export class GameEngine {
 
   private firePrimaryWeapon(unit: UnitState, target: UnitState): void {
     const spec = CLASS_SPECS[unit.unitClass];
-    unit.fireCooldown = spec.fireRate;
-    unit.muzzleFlash = 0.1;
+    const isTrainingDrone = this.state.phase === 'tutorial' && unit.team === 'orange';
+    unit.fireCooldown = isTrainingDrone ? 1.4 : spec.fireRate;
+    unit.muzzleFlash = 0.12;
 
     const dx = target.x - unit.x;
     const dz = target.z - unit.z;
@@ -626,21 +687,21 @@ export class GameEngine {
     unit.facing = Math.atan2(dz, dx);
 
     const los = checkLineOfSight(this.state.map, unit.x, unit.z, target.x, target.z);
-    // High ground shoots clean over low cover barriers!
     const hasHighGround = unit.y > target.y + 0.18;
-    let dmg = spec.damage;
+    let dmg = isTrainingDrone ? 3 : spec.damage;
+    let tag: string | undefined;
     if (los.hasCover && !hasHighGround) {
       dmg = Math.round(dmg * 0.7);
-    } else if (hasHighGround) {
+    } else if (hasHighGround && !isTrainingDrone) {
       dmg = Math.round(dmg * 1.12);
+      if (unit.unitClass === 'sniper') tag = 'HI-GND';
     }
 
-    const startY = unit.y + 0.52;
-    const endY = target.y + 0.5;
+    const startY = unit.y + 0.54;
+    const endY = target.y + 0.52;
     const color = unit.team === 'cyan' ? 0x00f6ff : 0xff7b00;
 
     if (unit.unitClass === 'sniper') {
-      // Crisp tracer beam + fast bolt
       this.state.beams.push({
         id: this.nextId++,
         x1: unit.x,
@@ -650,21 +711,26 @@ export class GameEngine {
         y2: endY,
         z2: target.z,
         color,
-        life: 0.14,
-        maxLife: 0.14,
-        width: 0.055,
+        life: 0.16,
+        maxLife: 0.16,
+        width: 0.06,
       });
-      this.applyDamage(target, dmg, unit);
-      this.spawnBurst(target.x, endY, target.z, color, 5, 3.0);
+      this.applyDamage(target, dmg, unit, tag);
+      this.spawnBurst(target.x, endY, target.z, color, 6, 3.4);
     } else {
       const timeToHit = dist / spec.projectileSpeed;
+      const sx = unit.x + (dx / dist) * 0.35;
+      const sz = unit.z + (dz / dist) * 0.35;
       this.state.projectiles.push({
         id: this.nextId++,
         team: unit.team,
         ownerId: unit.id,
-        x: unit.x + (dx / dist) * 0.35,
+        x: sx,
         y: startY,
-        z: unit.z + (dz / dist) * 0.35,
+        z: sz,
+        prevX: sx,
+        prevY: startY,
+        prevZ: sz,
         vx: (dx / dist) * spec.projectileSpeed,
         vy: (endY - startY) / Math.max(0.05, timeToHit),
         vz: (dz / dist) * spec.projectileSpeed,
@@ -681,33 +747,49 @@ export class GameEngine {
     this.sound.playShoot(unit.unitClass);
   }
 
-  private applyDamage(target: UnitState, rawDamage: number, attacker: UnitState): void {
+  private applyDamage(target: UnitState, rawDamage: number, attacker: UnitState, tag?: string): void {
     if (!target.alive || target.invulnTimer > 0) return;
 
     let dmg = rawDamage;
+    let absorbed = 0;
     if (target.shield > 0) {
-      const absorbed = Math.min(target.shield, dmg);
+      absorbed = Math.min(target.shield, dmg);
       target.shield -= absorbed;
+      target.stats.damageBlocked += Math.round(absorbed);
       dmg -= absorbed;
     }
 
-    target.hp -= dmg;
+    if (dmg > 0) {
+      target.hp -= dmg;
+      attacker.stats.damageDealt += Math.round(dmg);
+    }
+
     target.hitFlash = 0.12;
-    this.sound.playHit();
+    this.sound.playHit(absorbed > 0 && dmg === 0);
+
+    // Floating crisp tactical damage popup
+    if (absorbed > 0 && dmg === 0) {
+      this.spawnPopup(target.x, target.y + 1.2, target.z, `SHIELD -${Math.round(absorbed)}`, '#8cffff', 0.85);
+    } else if (dmg > 0) {
+      const label = tag ? `-${Math.round(dmg)} ${tag}` : `-${Math.round(dmg)}`;
+      const popColor = tag === 'RAIL!' ? '#ffdd44' : attacker.team === 'cyan' ? '#8cffff' : '#ff9955';
+      this.spawnPopup(target.x, target.y + 1.2, target.z, label, popColor, tag ? 1.1 : 0.92);
+    }
 
     if (target.hp <= 0) {
       target.hp = 0;
       target.alive = false;
-      target.respawnTimer = UNIT_RESPAWN_TIME;
+      target.respawnTimer = this.state.phase === 'tutorial' && target.team === 'orange' ? 9999 : UNIT_RESPAWN_TIME;
       target.path = [];
-      attacker.kills += 1;
+      target.stats.deaths += 1;
+      attacker.stats.kills += 1;
 
       const burstColor = target.team === 'cyan' ? 0x00f6ff : 0xff7b00;
-      this.spawnBurst(target.x, target.y + 0.5, target.z, burstColor, 18, 5.5);
-      this.spawnRing(target.x, target.y + 0.15, target.z, 1.5, burstColor, 0.45);
+      this.spawnBurst(target.x, target.y + 0.5, target.z, burstColor, 22, 6.0);
+      this.spawnRing(target.x, target.y + 0.15, target.z, 1.7, burstColor, 0.48);
+      this.spawnPopup(target.x, target.y + 1.45, target.z, 'KO!', '#ffffff', 1.25);
       this.sound.playKO();
 
-      // Drop carried flag if this unit was holding it
       if (target.carryingFlag) {
         target.carryingFlag = false;
         const enemyTeam: Team = target.team === 'cyan' ? 'orange' : 'cyan';
@@ -719,10 +801,15 @@ export class GameEngine {
           flag.z = target.z;
           flag.y = getSurfaceHeight(this.state.map, flag.x, flag.z);
           flag.dropTimer = FLAG_DROP_RETURN_TIME;
+          this.logTimeline(
+            attacker.team,
+            `${attacker.team.toUpperCase()} ${CLASS_SPECS[attacker.unitClass].shortName} dropped the ${enemyTeam.toUpperCase()} flag`
+          );
           this.showBanner(
-            `${enemyTeam === 'orange' ? 'ORANGE' : 'CYAN'} FLAG DROPPED!`,
+            `${enemyTeam === 'orange' ? 'ORANGE' : 'CYAN'} FLAG DROPPED`,
+            'TOUCH TO RETURN OR RECOVER',
             enemyTeam === 'orange' ? '#ff9944' : '#66f6ff',
-            2.0
+            2.1
           );
         }
       }
@@ -775,27 +862,35 @@ export class GameEngine {
         flag.y = carrier.y + 0.55;
         flag.z = carrier.z;
 
-        // Check capture at carrier's home base (score anytime!)
         const homePos = oppTeam === 'cyan' ? this.state.map.cyanFlagPos : this.state.map.orangeFlagPos;
         const distHome = Math.hypot(carrier.x - homePos.x, carrier.z - homePos.z);
-        if (distHome <= 1.35) {
+        if (distHome <= 1.4) {
           carrier.carryingFlag = false;
-          carrier.captures += 1;
+          carrier.stats.captures += 1;
           this.state.scores[oppTeam] += 1;
           this.returnFlagToBase(flag);
 
           const isPlayer = oppTeam === 'cyan';
           const colHex = isPlayer ? 0x00f6ff : 0xff7b00;
-          this.spawnRing(homePos.x, getSurfaceHeight(this.state.map, homePos.x, homePos.z) + 0.2, homePos.z, 3.6, colHex, 0.75);
-          this.spawnBurst(homePos.x, 1.0, homePos.z, colHex, 28, 7.0);
+          const baseH = getSurfaceHeight(this.state.map, homePos.x, homePos.z);
+          this.spawnRing(homePos.x, baseH + 0.2, homePos.z, 4.2, colHex, 0.8);
+          this.spawnRing(homePos.x, baseH + 0.35, homePos.z, 2.4, 0xffffff, 0.55);
+          this.spawnBurst(homePos.x, baseH + 1.0, homePos.z, colHex, 34, 7.5);
+          this.spawnPopup(homePos.x, baseH + 1.8, homePos.z, '+1 CAPTURE!', isPlayer ? '#00f6ff' : '#ff851b', 1.45);
           this.sound.playFlagCapture(isPlayer);
+
+          this.logTimeline(
+            oppTeam,
+            `${oppTeam.toUpperCase()} ${CLASS_SPECS[carrier.unitClass].shortName} CAPTURED the ${flagTeam.toUpperCase()} flag!`
+          );
           this.showBanner(
-            isPlayer ? 'CYAN SCORES A FLAG CAPTURE!' : 'ORANGE SCORES A FLAG CAPTURE!',
+            isPlayer ? 'CYAN SCORES CAPTURE!' : 'ORANGE SCORES CAPTURE!',
+            `${CLASS_SPECS[carrier.unitClass].name.toUpperCase()} DELIVERED THE FLAG`,
             isPlayer ? '#00f6ff' : '#ff8426',
-            2.6
+            2.8
           );
 
-          if (this.state.suddenDeath) {
+          if (this.state.suddenDeath && this.state.phase === 'playing') {
             this.finishMatch(oppTeam);
             return;
           }
@@ -806,50 +901,65 @@ export class GameEngine {
           if (flag.dropTimer <= 0) {
             this.returnFlagToBase(flag);
             this.sound.playFlagReturn();
+            this.logTimeline(flagTeam, `${flagTeam.toUpperCase()} flag auto-returned to base`);
             this.showBanner(
-              `${flagTeam === 'cyan' ? 'CYAN' : 'ORANGE'} FLAG AUTO-RETURNED`,
+              `${flagTeam === 'cyan' ? 'CYAN' : 'ORANGE'} FLAG RETURNED`,
+              'AUTO-RECOVERY COMPLETE',
               flagTeam === 'cyan' ? '#66f6ff' : '#ffaa55',
-              1.8
+              1.9
             );
             continue;
           }
         }
 
-        // Check pickup by enemy or instant return by owner
         for (const unit of this.state.units) {
           if (!unit.alive) continue;
           const d = Math.hypot(unit.x - flag.x, unit.z - flag.z);
-          if (d > 0.88) continue;
+          if (d > 0.92) continue;
 
           if (unit.team === flagTeam && flag.status === 'dropped') {
-            // Instant return on touch!
+            unit.stats.flagReturns += 1;
+            const prevX = flag.x;
+            const prevY = flag.y;
+            const prevZ = flag.z;
             this.returnFlagToBase(flag);
             const col = flagTeam === 'cyan' ? 0x00f6ff : 0xff7b00;
-            this.spawnRing(flag.x, flag.y + 0.15, flag.z, 1.8, col, 0.45);
+            this.spawnRing(prevX, prevY + 0.15, prevZ, 2.0, col, 0.45);
+            this.spawnPopup(prevX, prevY + 1.35, prevZ, 'RETURNED!', flagTeam === 'cyan' ? '#00f6ff' : '#ff9944', 1.2);
             this.sound.playFlagReturn();
+            this.logTimeline(
+              flagTeam,
+              `${flagTeam.toUpperCase()} ${CLASS_SPECS[unit.unitClass].shortName} returned own flag`
+            );
             this.showBanner(
               `${flagTeam === 'cyan' ? 'CYAN' : 'ORANGE'} FLAG RETURNED!`,
+              `RECOVERED BY ${CLASS_SPECS[unit.unitClass].shortName}`,
               flagTeam === 'cyan' ? '#00f6ff' : '#ff9944',
-              1.9
+              2.0
             );
             break;
           }
 
           if (unit.team === oppTeam && !unit.carryingFlag) {
-            // Pick up enemy flag!
             flag.status = 'carried';
             flag.carrierId = unit.id;
             flag.dropTimer = 0;
             unit.carryingFlag = true;
             const col = oppTeam === 'cyan' ? 0x00f6ff : 0xff7b00;
-            this.spawnRing(unit.x, unit.y + 0.2, unit.z, 1.9, col, 0.45);
+            this.spawnRing(unit.x, unit.y + 0.2, unit.z, 2.0, col, 0.45);
+            this.spawnPopup(unit.x, unit.y + 1.4, unit.z, 'FLAG TAKEN!', '#ffdd44', 1.2);
             this.sound.playFlagPickup();
+            this.logTimeline(
+              oppTeam,
+              `${oppTeam.toUpperCase()} ${CLASS_SPECS[unit.unitClass].shortName} picked up the ${flagTeam.toUpperCase()} flag`
+            );
             this.showBanner(
+              oppTeam === 'cyan' ? 'ORANGE FLAG STOLEN!' : 'ALERT: CYAN FLAG TAKEN!',
               oppTeam === 'cyan'
-                ? `${CLASS_SPECS[unit.unitClass].shortName} GRABBED THE ORANGE FLAG!`
-                : `ALERT: ENEMY TOOK YOUR FLAG!`,
+                ? `ESCORT ${CLASS_SPECS[unit.unitClass].shortName} BACK TO BASE`
+                : 'INTERCEPT THE ENEMY CARRIER!',
               oppTeam === 'cyan' ? '#00f6ff' : '#ff5533',
-              2.2
+              2.3
             );
             break;
           }
@@ -870,6 +980,9 @@ export class GameEngine {
   private updateProjectiles(dt: number): void {
     for (let i = this.state.projectiles.length - 1; i >= 0; i--) {
       const p = this.state.projectiles[i];
+      p.prevX = p.x;
+      p.prevY = p.y;
+      p.prevZ = p.z;
       p.life -= dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
@@ -888,7 +1001,7 @@ export class GameEngine {
       }
 
       if (this.state.map.cells[gz][gx].blocksLos) {
-        this.spawnBurst(p.x, p.y, p.z, p.color, 4, 2.5);
+        this.spawnBurst(p.x, p.y, p.z, p.color, 5, 2.8);
         this.state.projectiles.splice(i, 1);
         continue;
       }
@@ -901,7 +1014,7 @@ export class GameEngine {
           p.hitIds.add(u.id);
           const owner = this.state.units.find((o) => o.id === p.ownerId) ?? u;
           this.applyDamage(u, p.damage, owner);
-          this.spawnBurst(p.x, p.y, p.z, p.color, 5, 3.0);
+          this.spawnBurst(p.x, p.y, p.z, p.color, 6, 3.2);
           if (!p.piercing) {
             consumed = true;
             break;
@@ -923,6 +1036,16 @@ export class GameEngine {
       this.state.rings[i].life -= dt;
       if (this.state.rings[i].life <= 0) this.state.rings.splice(i, 1);
     }
+    for (let i = this.state.orderMarkers.length - 1; i >= 0; i--) {
+      this.state.orderMarkers[i].life -= dt;
+      if (this.state.orderMarkers[i].life <= 0) this.state.orderMarkers.splice(i, 1);
+    }
+    for (let i = this.state.popups.length - 1; i >= 0; i--) {
+      const pop = this.state.popups[i];
+      pop.life -= dt;
+      pop.y += dt * 1.15;
+      if (pop.life <= 0) this.state.popups.splice(i, 1);
+    }
     for (let i = this.state.particles.length - 1; i >= 0; i--) {
       const pt = this.state.particles[i];
       pt.life -= dt;
@@ -934,14 +1057,37 @@ export class GameEngine {
     }
   }
 
+  private logTimeline(team: Team, text: string): void {
+    const timeLabel = this.state.suddenDeath ? 'SD' : formatClock(this.state.timeRemaining);
+    this.state.timeline.unshift({ timeLabel, team, text });
+    if (this.state.timeline.length > 14) {
+      this.state.timeline.pop();
+    }
+  }
+
   private finishMatch(winner: Team): void {
     this.state.phase = 'gameover';
     this.state.winner = winner;
+    this.sound.setIntensity(false);
     this.sound.playVictory(winner === 'cyan');
   }
 
-  private showBanner(text: string, color: string, duration: number): void {
-    this.state.banner = { text, color, timer: duration };
+  private showBanner(text: string, subtext: string, color: string, duration: number): void {
+    this.state.banner = { text, subtext, color, timer: duration };
+  }
+
+  private spawnPopup(x: number, y: number, z: number, text: string, color: string, scale = 1): void {
+    this.state.popups.push({
+      id: this.nextId++,
+      x: x + (Math.random() - 0.5) * 0.35,
+      y,
+      z: z + (Math.random() - 0.5) * 0.25,
+      text,
+      color,
+      life: 0.92,
+      maxLife: 0.92,
+      scale,
+    });
   }
 
   private spawnRing(x: number, y: number, z: number, maxRadius: number, color: number, duration: number): void {
@@ -966,12 +1112,12 @@ export class GameEngine {
         y,
         z,
         vx: Math.cos(angle) * spd,
-        vy: 1.5 + Math.random() * speed * 0.7,
+        vy: 1.6 + Math.random() * speed * 0.75,
         vz: Math.sin(angle) * spd,
         color,
-        life: 0.25 + Math.random() * 0.25,
-        maxLife: 0.5,
-        size: 0.08 + Math.random() * 0.08,
+        life: 0.26 + Math.random() * 0.26,
+        maxLife: 0.52,
+        size: 0.09 + Math.random() * 0.08,
       });
     }
   }

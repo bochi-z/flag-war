@@ -3,92 +3,215 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>FLAG WAR — 3v3 HD-2D Tactical CTF</title>
+    <title>FLAG // WAR — 3v3 HD-2D Tactical Commander</title>
   </head>
   <body>
     <div id="app">
       <div id="viewport"></div>
+      <div id="popup-layer"></div>
       <div id="selection-box"></div>
 
-      <!-- Top Match HUD -->
+      <!-- Top Tactical Match HUD -->
       <header id="hud-top" class="hidden">
-        <div class="team-panel cyan">
-          <div class="team-label">CYAN SQUAD</div>
-          <div class="team-score" id="score-cyan">0</div>
-          <div class="flag-badge" id="flag-cyan">FLAG: HOME</div>
+        <div class="wing-panel cyan">
+          <div class="wing-meta">
+            <span class="wing-code">UNIT-01</span>
+            <span class="wing-title">CYAN SQUAD</span>
+          </div>
+          <div class="wing-score" id="score-cyan">0</div>
+          <div class="flag-pill" id="flag-cyan">FLAG SECURE</div>
         </div>
 
-        <div class="center-panel">
-          <div class="timer" id="match-timer">03:00</div>
-          <div class="map-pill" id="hud-map-name">NEON BRIDGES</div>
+        <div class="clock-core">
+          <div class="clock-time" id="match-timer">03:00</div>
+          <div class="clock-sub">
+            <span id="hud-map-name">NEON BRIDGES</span>
+            <span class="tab-chip">HOLD [TAB] STATS</span>
+          </div>
         </div>
 
-        <div class="team-panel orange">
-          <div class="flag-badge" id="flag-orange">FLAG: HOME</div>
-          <div class="team-score" id="score-orange">0</div>
-          <div class="team-label">ORANGE AI</div>
+        <div class="wing-panel orange">
+          <div class="flag-pill" id="flag-orange">FLAG SECURE</div>
+          <div class="wing-score" id="score-orange">0</div>
+          <div class="wing-meta right">
+            <span class="wing-code">HOSTILE AI</span>
+            <span class="wing-title">ORANGE CORP</span>
+          </div>
         </div>
 
-        <div class="top-controls">
-          <button id="btn-sfx" class="icon-btn active" title="Toggle Sound Effects">SFX ON</button>
-          <button id="btn-bgm" class="icon-btn active" title="Toggle Chiptune Music">BGM ON</button>
-          <button id="btn-cam" class="icon-btn" title="Reset Camera (R)">CAM</button>
-          <button id="btn-menu" class="icon-btn danger" title="Return to Menu">MENU</button>
+        <div class="top-utility">
+          <button id="btn-sfx" class="util-btn active" title="Toggle Sound Effects">SFX</button>
+          <button id="btn-bgm" class="util-btn active" title="Toggle Dynamic Synth Music">BGM</button>
+          <button id="btn-cam" class="util-btn" title="Cycle Camera Angle (E)">ANGLE</button>
+          <button id="btn-menu" class="util-btn danger" title="Return to Command Menu">EXIT</button>
         </div>
       </header>
 
-      <!-- Tactical Event Banner -->
-      <div id="event-banner" class="hidden"></div>
+      <!-- Tactical Event Callout Banner -->
+      <div id="event-banner" class="hidden">
+        <div id="banner-main" class="banner-main"></div>
+        <div id="banner-sub" class="banner-sub"></div>
+      </div>
+
+      <!-- Commander VEX Interactive Tutorial Comms Panel -->
+      <aside id="tutorial-panel" class="hidden">
+        <div class="tut-header">
+          <div class="tut-comms-tag">
+            <span class="live-dot"></span>
+            <span id="tut-step-title">STEP 01 // SQUAD LINK</span>
+          </div>
+          <div class="tut-progress" id="tut-pips"></div>
+        </div>
+        <div class="tut-body">
+          <div class="cmdr-frame">
+            <img id="cmdr-avatar" class="pixel-art" alt="Commander VEX" />
+            <div class="cmdr-name">CMDR. VEX</div>
+            <div class="waveform" id="cmdr-wave">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+          </div>
+          <div class="tut-copy">
+            <p id="tut-text" class="tut-text"></p>
+            <div class="tut-objective" id="tut-objective"></div>
+            <div class="tut-actions">
+              <button id="btn-tut-deploy" class="primary-btn small hidden">DEPLOY TO 3v3 MATCH</button>
+              <button id="btn-tut-skip" class="ghost-btn">SKIP BOOT CAMP</button>
+            </div>
+          </div>
+        </div>
+      </aside>
 
       <!-- Bottom Squad Command Deck -->
       <footer id="hud-bottom" class="hidden">
-        <div id="squad-cards"></div>
-        <div class="controls-bar">
-          <span><b>LMB / Drag / 1-3 / Tab</b> Select</span>
-          <span><b>RMB</b> Move / Attack / Flag</span>
-          <span><b>Space / F</b> Ability (or <b>Z/X/C</b>)</span>
-          <span><b>WASD / Wheel / Q-E</b> Camera · <b>R</b> Reset</span>
+        <div class="deck-row">
+          <button id="btn-select-all" class="all-btn" title="Select All Units (Q)">
+            <span class="all-key">Q</span>
+            <span class="all-lbl">ALL<br />SQUAD</span>
+          </button>
+          <div id="squad-cards"></div>
+        </div>
+        <div class="keybind-strip">
+          <span><b>Q</b> All</span>
+          <span><b>1-3 / Drag</b> Select</span>
+          <span><b>RMB</b> Move / Attack</span>
+          <span><b>Space / F / Z-X-C</b> Abilities</span>
+          <span><b>Hold TAB</b> Stats</span>
+          <span><b>WASD / &lt;&gt; / E / R</b> Camera</span>
         </div>
       </footer>
 
-      <!-- Start Menu Overlay (over live 3D arena) -->
-      <section id="overlay-menu" class="overlay">
-        <div class="modal-card">
-          <div class="eyebrow">3v3 HD-2D TACTICAL COMMANDER</div>
-          <h1 class="game-title">FLAG<span>WAR</span></h1>
-          <p class="subtitle">
-            Command your 3-unit sci-fi squad in real time. Steal enemy flags, defend your base, and hold the lead when the 3-minute clock hits zero.
-          </p>
-
-          <div class="section-label">SELECT 3D ARENA</div>
-          <div id="map-picker" class="picker-grid"></div>
-
-          <div class="section-label">ENEMY AI DIFFICULTY</div>
-          <div id="diff-picker" class="diff-row">
-            <button class="diff-btn" data-diff="easy">EASY</button>
-            <button class="diff-btn active" data-diff="normal">NORMAL</button>
-            <button class="diff-btn" data-diff="hard">HARD</button>
+      <!-- Hold TAB Live Round Statistics Overlay -->
+      <section id="overlay-stats" class="stats-overlay hidden">
+        <div class="stats-modal">
+          <div class="stats-top">
+            <div>
+              <div class="eyebrow">TACTICAL TELEMETRY // ROUND STATISTICS</div>
+              <div class="stats-headline" id="stats-headline">CYAN 0 — 0 ORANGE</div>
+            </div>
+            <div class="stats-meta-right">
+              <span id="stats-map-badge" class="sector-pill">NEON BRIDGES</span>
+              <span id="stats-clock-badge" class="sector-pill">03:00</span>
+            </div>
           </div>
 
-          <div class="squad-preview">
-            <div><b class="c-cyan">[1] HEAVY</b> · High HP · <i>Aegis Bash</i> (Shield + Stun)</div>
-            <div><b class="c-cyan">[2] SNIPER</b> · Long Range · <i>Rail Snipe</i> (Piercing Beam)</div>
-            <div><b class="c-cyan">[3] SCOUT</b> · Fast Raider · <i>Jet Dash</i> (Speed Burst)</div>
-          </div>
+          <div class="stats-grid-wrap">
+            <table class="telemetry-table">
+              <thead>
+                <tr>
+                  <th>OPERATIVE</th>
+                  <th>CAP</th>
+                  <th>RET</th>
+                  <th>KO</th>
+                  <th>DEATHS</th>
+                  <th>DMG</th>
+                  <th>SHIELDED</th>
+                  <th>SKILLS</th>
+                </tr>
+              </thead>
+              <tbody id="stats-tbody"></tbody>
+            </table>
 
-          <button id="btn-start" class="primary-btn">DEPLOY SQUAD</button>
+            <div class="timeline-box">
+              <div class="timeline-title">FLAG EVENT LOG</div>
+              <div id="stats-timeline" class="timeline-list"></div>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- Game Over Overlay -->
-      <section id="overlay-gameover" class="overlay hidden">
-        <div class="modal-card compact">
-          <div id="result-eyebrow" class="eyebrow">MATCH COMPLETE</div>
-          <h2 id="result-title" class="result-title">VICTORY</h2>
-          <div id="result-score" class="result-score">3 — 1</div>
-          <div id="result-stats" class="stats-table"></div>
+      <!-- Asymmetric Cyber-Command Main Menu (Live 3D Arena Background) -->
+      <section id="overlay-menu" class="menu-shell">
+        <aside class="command-dock">
+          <div class="dock-accent-bar"></div>
+          <div class="dock-inner">
+            <div class="eyebrow">SECTOR CTF // 3v3 TACTICAL COMMANDER</div>
+            <h1 class="brand-title">FLAG<span>//</span>WAR</h1>
+            <p class="brand-copy">
+              Real-time HD-2D squad tactics. Outmaneuver rival AI across elevated sci-fi arenas, trigger class abilities, and capture the most flags in 3 minutes.
+            </p>
+
+            <div class="dock-label">01 // SELECT BATTLE ARENA</div>
+            <div id="map-picker" class="arena-list"></div>
+
+            <div class="dock-label">02 // RIVAL AI COMMANDER</div>
+            <div id="diff-picker" class="diff-row">
+              <button class="diff-btn" data-diff="easy">RECRUIT</button>
+              <button class="diff-btn active" data-diff="normal">VETERAN</button>
+              <button class="diff-btn" data-diff="hard">APEX AI</button>
+            </div>
+
+            <div class="menu-cta-group">
+              <button id="btn-start" class="primary-btn">DEPLOY 3v3 MATCH</button>
+              <button id="btn-tutorial" class="tutorial-btn">
+                <img id="menu-cmdr-icon" class="pixel-art mini-cmdr" alt="" />
+                <span>BOOT CAMP TUTORIAL <small>Guided by CMDR. VEX</small></span>
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        <div class="live-sector-badge">
+          <div class="sector-kicker">LIVE 3D ARENA PREVIEW</div>
+          <div id="preview-sector-name" class="sector-name">NEON BRIDGES</div>
+          <div id="preview-sector-tag" class="sector-sub">ORBITAL SPAN</div>
+        </div>
+      </section>
+
+      <!-- Victory / Defeat Post-Match Overlay -->
+      <section id="overlay-gameover" class="stats-overlay hidden">
+        <div class="stats-modal gameover-modal">
+          <div class="gameover-header">
+            <div>
+              <div id="result-eyebrow" class="eyebrow">OPERATION COMPLETE</div>
+              <h2 id="result-title" class="result-title">VICTORY</h2>
+            </div>
+            <div id="result-score" class="result-score">3 — 1</div>
+          </div>
+
+          <div class="stats-grid-wrap">
+            <table class="telemetry-table">
+              <thead>
+                <tr>
+                  <th>OPERATIVE</th>
+                  <th>CAP</th>
+                  <th>RET</th>
+                  <th>KO</th>
+                  <th>DEATHS</th>
+                  <th>DMG</th>
+                  <th>SHIELDED</th>
+                  <th>SKILLS</th>
+                </tr>
+              </thead>
+              <tbody id="gameover-tbody"></tbody>
+            </table>
+            <div class="timeline-box">
+              <div class="timeline-title">MATCH FLAG LOG</div>
+              <div id="gameover-timeline" class="timeline-list"></div>
+            </div>
+          </div>
+
           <div class="gameover-actions">
-            <button id="btn-rematch" class="primary-btn">REMATCH</button>
+            <button id="btn-rematch" class="primary-btn">REDEPLOY REMATCH</button>
             <button id="btn-back-menu" class="secondary-btn">ARENA SELECT</button>
           </div>
         </div>

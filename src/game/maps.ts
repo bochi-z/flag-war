@@ -39,10 +39,6 @@ function parseCell(ch: string): TileCell {
   }
 }
 
-/**
- * Mirrors a half-map (13 columns) horizontally into a symmetric 26-column arena.
- * Cyan base 'C' on the left automatically mirrors into Orange base 'O' on the right.
- */
 function buildSymmetricGrid(leftHalfRows: string[]): TileCell[][] {
   const cells: TileCell[][] = [];
   for (let z = 0; z < MAP_HEIGHT; z++) {
@@ -118,15 +114,36 @@ const CANYON_DECK_LEFT: string[] = [
   '.............',
 ];
 
+// Clean open tactical training arena with high-ground ramp deck & glowing central bridge
+const BOOT_CAMP_LEFT: string[] = [
+  '.............',
+  '.............',
+  '..___________',
+  '..____/111111',
+  '..____/11B111',
+  '..CCC_/111111',
+  '..CCC___b____',
+  '..CCC_______=',
+  '..CCC_______=',
+  '..CCC___b____',
+  '..CCC_/111111',
+  '..____/11B111',
+  '..____/111111',
+  '..___________',
+  '.............',
+  '.............',
+];
+
 export const MAP_CATALOG: Record<MapId, MapDef> = {
   'neon-bridges': {
     id: 'neon-bridges',
     name: 'NEON BRIDGES',
     tagline: 'Twin plasma chasms with 3 elevated energy crossings',
+    biomeTag: 'ORBITAL SPAN',
     width: MAP_WIDTH,
     height: MAP_HEIGHT,
-    ambientTint: 0x0b1628,
-    chasmColor: 0x082038,
+    ambientTint: 0x07101f,
+    chasmColor: 0x072642,
     accentColor: 0x00f0ff,
     cells: buildSymmetricGrid(NEON_BRIDGES_LEFT),
     cyanFlagPos: { x: 2.5, z: 8.0 },
@@ -146,10 +163,11 @@ export const MAP_CATALOG: Record<MapId, MapDef> = {
     id: 'reactor-core',
     name: 'REACTOR CORE',
     tagline: 'Multi-tier central citadel with 4 assault ramps',
+    biomeTag: 'FUSION CITADEL',
     width: MAP_WIDTH,
     height: MAP_HEIGHT,
-    ambientTint: 0x131024,
-    chasmColor: 0x1c0f30,
+    ambientTint: 0x0f0b1e,
+    chasmColor: 0x200d38,
     accentColor: 0xb967ff,
     cells: buildSymmetricGrid(REACTOR_CORE_LEFT),
     cyanFlagPos: { x: 2.5, z: 8.0 },
@@ -169,10 +187,11 @@ export const MAP_CATALOG: Record<MapId, MapDef> = {
     id: 'canyon-deck',
     name: 'CANYON DECK',
     tagline: 'Sunken mid-trench flanked by high sniper catwalks',
+    biomeTag: 'INDUSTRIAL RIFT',
     width: MAP_WIDTH,
     height: MAP_HEIGHT,
-    ambientTint: 0x12191e,
-    chasmColor: 0x1a1410,
+    ambientTint: 0x0e1419,
+    chasmColor: 0x24160c,
     accentColor: 0xffaa00,
     cells: buildSymmetricGrid(CANYON_DECK_LEFT),
     cyanFlagPos: { x: 2.5, z: 8.0 },
@@ -186,6 +205,30 @@ export const MAP_CATALOG: Record<MapId, MapDef> = {
       { x: 22.5, z: 6.2 },
       { x: 23.8, z: 8.0 },
       { x: 22.5, z: 9.8 },
+    ],
+  },
+  'boot-camp': {
+    id: 'boot-camp',
+    name: 'BOOT CAMP DECK',
+    tagline: 'Interactive Commander VEX tactical simulation range',
+    biomeTag: 'SIMULATION 01',
+    width: MAP_WIDTH,
+    height: MAP_HEIGHT,
+    ambientTint: 0x08131d,
+    chasmColor: 0x062938,
+    accentColor: 0x00f6ff,
+    cells: buildSymmetricGrid(BOOT_CAMP_LEFT),
+    cyanFlagPos: { x: 3.5, z: 8.0 },
+    orangeFlagPos: { x: 22.5, z: 8.0 },
+    cyanSpawns: [
+      { x: 4.5, z: 6.5 },
+      { x: 3.5, z: 8.0 },
+      { x: 4.5, z: 9.5 },
+    ],
+    orangeSpawns: [
+      { x: 21.5, z: 6.5 },
+      { x: 22.5, z: 8.0 },
+      { x: 21.5, z: 9.5 },
     ],
   },
 };
@@ -217,7 +260,6 @@ export function getSurfaceHeight(map: MapDef, x: number, z: number): number {
   if (cell.kind !== 'ramp') {
     return Math.max(0, cell.elevation) * baseScale;
   }
-  // Smooth ramp interpolation across whichever axis connects higher/lower tiles
   const fx = x - gx;
   const fz = z - gz;
   const left = getCell(map, gx - 1, gz)?.elevation ?? cell.elevation;
@@ -238,7 +280,10 @@ export function findNearestWalkable(map: MapDef, x: number, z: number): Vec2 {
   const sx = Math.max(0, Math.min(map.width - 1, Math.floor(x)));
   const sz = Math.max(0, Math.min(map.height - 1, Math.floor(z)));
   if (map.cells[sz][sx].walkable) {
-    return { x: Math.max(0.4, Math.min(map.width - 0.4, x)), z: Math.max(0.4, Math.min(map.height - 0.4, z)) };
+    return {
+      x: Math.max(0.4, Math.min(map.width - 0.4, x)),
+      z: Math.max(0.4, Math.min(map.height - 0.4, z)),
+    };
   }
   for (let r = 1; r <= 6; r++) {
     let best: Vec2 | null = null;
@@ -264,10 +309,6 @@ export function findNearestWalkable(map: MapDef, x: number, z: number): Vec2 {
   return { x: map.cyanFlagPos.x, z: map.cyanFlagPos.z };
 }
 
-/**
- * Checks if a straight line between two points is blocked by a solid tall wall.
- * Also reports if it passes through a half-height cover barrier (for partial cover damage reduction).
- */
 export function checkLineOfSight(
   map: MapDef,
   x1: number,
@@ -293,10 +334,6 @@ export function checkLineOfSight(
   return { clear: true, hasCover };
 }
 
-/**
- * Compact, fast A* grid pathfinder supporting 8-directional movement (with corner-cut prevention)
- * and elevation transition rules (units can step across <= 0.6 elevation difference per tile).
- */
 export function findPath(map: MapDef, startX: number, startZ: number, goalX: number, goalZ: number): Vec2[] {
   const target = findNearestWalkable(map, goalX, goalZ);
   const sx = Math.max(0, Math.min(map.width - 1, Math.floor(startX)));
@@ -338,7 +375,6 @@ export function findPath(map: MapDef, startX: number, startZ: number, goalX: num
   ];
 
   while (open.length > 0) {
-    // Pick lowest fScore in open list (grid is small: 416 cells max)
     let bestPos = 0;
     let current = open[0];
     let bestF = fScore[current];
@@ -387,7 +423,6 @@ export function findPath(map: MapDef, startX: number, startZ: number, goalX: num
       if (!nextCell.walkable) continue;
       if (Math.abs(nextCell.elevation - curCell.elevation) > 0.65) continue;
 
-      // Prevent diagonal corner cutting around obstacles or elevation cliffs
       if (dx !== 0 && dz !== 0) {
         const adj1 = map.cells[cz][nx];
         const adj2 = map.cells[nz][cx];

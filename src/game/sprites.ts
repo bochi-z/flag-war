@@ -1,17 +1,26 @@
 import * as THREE from 'three';
-import { Team, UnitClass } from './types';
+import type { Team, UnitClass } from './types';
 
-function makePixelTexture(
+function makePixelCanvas(
   width: number,
   height: number,
   draw: (ctx: CanvasRenderingContext2D) => void
-): THREE.CanvasTexture {
+): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
   ctx.imageSmoothingEnabled = false;
   draw(ctx);
+  return canvas;
+}
+
+function makePixelTexture(
+  width: number,
+  height: number,
+  draw: (ctx: CanvasRenderingContext2D) => void
+): THREE.CanvasTexture {
+  const canvas = makePixelCanvas(width, height, draw);
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
@@ -54,31 +63,30 @@ function getTeamPalette(team: Team, hitFlash: boolean): Record<string, string> {
   }
   if (team === 'cyan') {
     return {
-      k: '#090d16', // crisp dark outline
-      d: '#1b2638', // dark armor
-      m: '#314461', // mid armor
-      l: '#5d7a9e', // light steel
-      t: '#00a8c6', // team primary
-      g: '#00f6ff', // neon glow
-      v: '#b8ffff', // bright core/visor
-      w: '#8aa4c2', // weapon steel
-      s: '#00e5ff', // shield / accent
+      k: '#070b14',
+      d: '#192438',
+      m: '#2f4566',
+      l: '#6485ad',
+      t: '#00a8cc',
+      g: '#00f6ff',
+      v: '#d4ffff',
+      w: '#96b3d4',
+      s: '#00e5ff',
     };
   }
   return {
-    k: '#120a09',
-    d: '#2f1f21',
-    m: '#523432',
-    l: '#8a5d52',
-    t: '#d95300',
-    g: '#ff7b00',
-    v: '#ffe08a',
-    w: '#9e847b',
-    s: '#ff9500',
+    k: '#140908',
+    d: '#331d1f',
+    m: '#5a332f',
+    l: '#946154',
+    t: '#e05600',
+    g: '#ff851b',
+    v: '#ffeba3',
+    w: '#ab8d82',
+    s: '#ff9d24',
   };
 }
 
-// 16x16 pixel art matrices (2 animation frames each)
 const HEAVY_FRAMES: string[][] = [
   [
     '.....kkkkkk.....',
@@ -239,6 +247,45 @@ const FLAG_FRAMES: string[][] = [
   ],
 ];
 
+// Procedural pixel portrait for Commander VEX (idle & talking mouth/comms glow)
+const COMMANDER_PORTRAIT_IDLE: string[] = [
+  '....kkkkkkkk....',
+  '...kddddddddk...',
+  '..kddmmmmmmddk..',
+  '..kdmmttttmmdk..',
+  '.kdkkggggggkkdk.',
+  '.kdkgvvvvvvgkdk.',
+  '.kdkgvvvvvvgkdk.',
+  '.kdkkggggggkkdk.',
+  '..kdkssllsskdk..',
+  '..kdksssssskdk..',
+  '..k.ksmmmmsk.k..',
+  '...kdksssskdk...',
+  '..kttddddddttk..',
+  '.kttmmggggmmttk.',
+  '.kddmmddddmmddk.',
+  '.kkkkkkkkkkkkkk.',
+];
+
+const COMMANDER_PORTRAIT_TALK: string[] = [
+  '....kkkkkkkk....',
+  '...kddddddddk...',
+  '..kddmmmmmmddk..',
+  '..kdmmttttmmdk..',
+  '.kgkkggggggkkgk.',
+  '.kvkgvvvvvvgkvk.',
+  '.kgkgvvvvvvgkgk.',
+  '.kdkkggggggkkdk.',
+  '..kdkssllsskdk..',
+  '..kdksgvvgskdk..',
+  '..k.ksmkkmsk.k..',
+  '...kdksssskdk...',
+  '..kttddddddttk..',
+  '.kttmmvvvvmmttk.',
+  '.kddmmddddmmddk.',
+  '.kkkkkkkkkkkkkk.',
+];
+
 export interface SpriteBank {
   units: Record<Team, Record<UnitClass, { frames: THREE.CanvasTexture[]; flash: THREE.CanvasTexture }>>;
   flags: Record<Team, THREE.CanvasTexture[]>;
@@ -253,6 +300,39 @@ export interface SpriteBank {
     baseOrange: THREE.CanvasTexture;
     chasm: THREE.CanvasTexture;
   };
+}
+
+export function renderUnitPortraitDataUrl(team: Team, unitClass: UnitClass): string {
+  const src =
+    unitClass === 'heavy' ? HEAVY_FRAMES[0] : unitClass === 'sniper' ? SNIPER_FRAMES[0] : SCOUT_FRAMES[0];
+  const palette = getTeamPalette(team, false);
+  const canvas = makePixelCanvas(16, 16, (ctx) => {
+    drawGrid(ctx, src, palette);
+  });
+  return canvas.toDataURL();
+}
+
+export function renderCommanderPortraitDataUrl(talking: boolean): string {
+  const palette: Record<string, string> = {
+    k: '#060a12',
+    d: '#182436',
+    m: '#2f4566',
+    l: '#ffd5a8',
+    s: '#e2ab82',
+    t: '#009fc4',
+    g: '#00f6ff',
+    v: '#d6ffff',
+  };
+  const grid = talking ? COMMANDER_PORTRAIT_TALK : COMMANDER_PORTRAIT_IDLE;
+  const canvas = makePixelCanvas(16, 16, (ctx) => {
+    // Subtle dark comms backdrop with grid lines
+    ctx.fillStyle = '#091524';
+    ctx.fillRect(0, 0, 16, 16);
+    ctx.fillStyle = '#0d2238';
+    for (let y = 0; y < 16; y += 2) ctx.fillRect(0, y, 16, 1);
+    drawGrid(ctx, grid, palette);
+  });
+  return canvas.toDataURL();
 }
 
 function buildUnitSet(team: Team, unitClass: UnitClass): { frames: THREE.CanvasTexture[]; flash: THREE.CanvasTexture } {
@@ -284,106 +364,125 @@ function buildFlagSet(team: Team): THREE.CanvasTexture[] {
 
 export function createSpriteBank(): SpriteBank {
   const deck = makePixelTexture(16, 16, (ctx) => {
-    ctx.fillStyle = '#1b2434';
+    ctx.fillStyle = '#141c2b';
     ctx.fillRect(0, 0, 16, 16);
-    ctx.fillStyle = '#232f44';
+    ctx.fillStyle = '#1c273b';
     ctx.fillRect(1, 1, 14, 14);
-    ctx.fillStyle = '#141b28';
+    // Crisp beveled plate seams
+    ctx.fillStyle = '#0e1420';
     ctx.fillRect(0, 0, 16, 1);
     ctx.fillRect(0, 0, 1, 16);
-    ctx.fillStyle = '#2c3c56';
+    ctx.fillStyle = '#293852';
+    ctx.fillRect(1, 1, 14, 1);
+    ctx.fillRect(1, 1, 1, 14);
+    // Corner bolts + recessed center circuit tile
+    ctx.fillStyle = '#3a4f73';
     ctx.fillRect(2, 2, 1, 1);
     ctx.fillRect(13, 2, 1, 1);
     ctx.fillRect(2, 13, 1, 1);
     ctx.fillRect(13, 13, 1, 1);
-    ctx.fillStyle = '#1d2738';
+    ctx.fillStyle = '#162030';
+    ctx.fillRect(4, 4, 8, 8);
+    ctx.fillStyle = '#223047';
     ctx.fillRect(5, 5, 6, 6);
-    ctx.fillStyle = '#28364e';
-    ctx.fillRect(6, 6, 4, 4);
+    ctx.fillStyle = '#0f3c54';
+    ctx.fillRect(7, 7, 2, 2);
   });
 
   const deckHigh = makePixelTexture(16, 16, (ctx) => {
-    ctx.fillStyle = '#27344a';
+    ctx.fillStyle = '#212e42';
     ctx.fillRect(0, 0, 16, 16);
-    ctx.fillStyle = '#32425e';
+    ctx.fillStyle = '#2b3c57';
     ctx.fillRect(1, 1, 14, 14);
-    ctx.fillStyle = '#1b2436';
+    ctx.fillStyle = '#162030';
     ctx.fillRect(0, 0, 16, 1);
     ctx.fillRect(0, 0, 1, 16);
-    ctx.fillStyle = '#476085';
+    // Bright tactical rim highlight
+    ctx.fillStyle = '#527099';
     ctx.fillRect(1, 1, 14, 1);
+    ctx.fillRect(1, 1, 1, 14);
+    // Subtle corner hazard dots
+    ctx.fillStyle = '#00c8e8';
     ctx.fillRect(2, 2, 1, 1);
-    ctx.fillRect(13, 2, 1, 1);
-    ctx.fillRect(2, 13, 1, 1);
     ctx.fillRect(13, 13, 1, 1);
-    ctx.fillStyle = '#28364d';
-    ctx.fillRect(4, 7, 8, 2);
+    ctx.fillStyle = '#223047';
+    ctx.fillRect(4, 4, 8, 8);
+    ctx.fillStyle = '#354a6b';
+    ctx.fillRect(5, 7, 6, 2);
   });
 
   const bridge = makePixelTexture(16, 16, (ctx) => {
-    ctx.fillStyle = '#072236';
+    ctx.fillStyle = '#061a2b';
     ctx.fillRect(0, 0, 16, 16);
-    // Neon glowing slats
     for (let x = 1; x < 15; x += 3) {
       ctx.fillStyle = '#0c4e73';
       ctx.fillRect(x, 2, 2, 12);
-      ctx.fillStyle = '#16a8d6';
+      ctx.fillStyle = '#19b8e8';
       ctx.fillRect(x, 3, 1, 10);
     }
+    // Center guidance stripe
+    ctx.fillStyle = '#7cf8ff';
+    ctx.fillRect(0, 7, 16, 2);
     // Bright energy edge rails
-    ctx.fillStyle = '#00f0ff';
+    ctx.fillStyle = '#00f6ff';
     ctx.fillRect(0, 0, 16, 2);
     ctx.fillRect(0, 14, 16, 2);
-    ctx.fillStyle = '#b4ffff';
+    ctx.fillStyle = '#d4ffff';
     ctx.fillRect(0, 0, 16, 1);
   });
 
   const ramp = makePixelTexture(16, 16, (ctx) => {
-    ctx.fillStyle = '#222e42';
+    ctx.fillStyle = '#1c2638';
     ctx.fillRect(0, 0, 16, 16);
-    for (let y = 2; y < 15; y += 4) {
-      ctx.fillStyle = '#384c6b';
+    for (let y = 1; y < 15; y += 4) {
+      ctx.fillStyle = '#344766';
       ctx.fillRect(1, y, 14, 2);
-      ctx.fillStyle = '#4fa4c7';
-      ctx.fillRect(5, y, 6, 1);
+      ctx.fillStyle = '#00d4ff';
+      ctx.fillRect(4, y, 8, 1);
+      ctx.fillStyle = '#8ef8ff';
+      ctx.fillRect(6, y, 4, 1);
     }
-    ctx.fillStyle = '#121926';
+    ctx.fillStyle = '#0f1624';
     ctx.fillRect(0, 0, 1, 16);
     ctx.fillRect(15, 0, 1, 16);
   });
 
   const wall = makePixelTexture(16, 16, (ctx) => {
-    ctx.fillStyle = '#1b2230';
+    ctx.fillStyle = '#141a26';
     ctx.fillRect(0, 0, 16, 16);
-    ctx.fillStyle = '#2b364a';
+    ctx.fillStyle = '#253042';
     ctx.fillRect(1, 1, 14, 14);
-    ctx.fillStyle = '#151b26';
+    ctx.fillStyle = '#111722';
     ctx.fillRect(3, 2, 2, 12);
     ctx.fillRect(11, 2, 2, 12);
-    ctx.fillStyle = '#496182';
+    ctx.fillStyle = '#455c7d';
     ctx.fillRect(6, 1, 4, 14);
-    ctx.fillStyle = '#00d2ff';
-    ctx.fillRect(7, 3, 2, 10);
+    // Glowing vertical conduit
+    ctx.fillStyle = '#00e1ff';
+    ctx.fillRect(7, 2, 2, 12);
+    ctx.fillStyle = '#c4ffff';
+    ctx.fillRect(7, 4, 1, 8);
   });
 
   const barrier = makePixelTexture(16, 16, (ctx) => {
-    ctx.fillStyle = '#0b2f45';
+    ctx.fillStyle = '#092a3d';
     ctx.fillRect(0, 0, 16, 16);
-    ctx.fillStyle = '#125c7d';
+    ctx.fillStyle = '#105575';
     ctx.fillRect(1, 1, 14, 14);
-    // Holographic diagonal stripes
-    ctx.fillStyle = '#27d9ff';
+    ctx.fillStyle = '#2fe4ff';
     for (let i = -16; i < 32; i += 4) {
       for (let p = 0; p < 16; p++) {
         const x = i + p;
-        if (x >= 1 && x < 15 && p >= 2 && p < 12) {
+        if (x >= 1 && x < 15 && p >= 2 && p < 11) {
           ctx.fillRect(x, p, 1, 1);
         }
       }
     }
-    ctx.fillStyle = '#263245';
+    ctx.fillStyle = '#222d40';
     ctx.fillRect(0, 12, 16, 4);
-    ctx.fillStyle = '#92f8ff';
+    ctx.fillStyle = '#536c91';
+    ctx.fillRect(1, 12, 14, 1);
+    ctx.fillStyle = '#c2ffff';
     ctx.fillRect(0, 1, 16, 1);
   });
 
@@ -396,35 +495,35 @@ export function createSpriteBank(): SpriteBank {
       ctx.fillStyle = dark;
       ctx.fillRect(3, 3, 10, 10);
       ctx.fillStyle = bright;
-      ctx.fillRect(1, 1, 3, 1);
-      ctx.fillRect(1, 1, 1, 3);
-      ctx.fillRect(12, 1, 3, 1);
-      ctx.fillRect(14, 1, 1, 3);
-      ctx.fillRect(1, 14, 3, 1);
-      ctx.fillRect(1, 12, 1, 3);
-      ctx.fillRect(12, 14, 3, 1);
-      ctx.fillRect(14, 12, 1, 3);
+      ctx.fillRect(1, 1, 4, 1);
+      ctx.fillRect(1, 1, 1, 4);
+      ctx.fillRect(11, 1, 4, 1);
+      ctx.fillRect(14, 1, 1, 4);
+      ctx.fillRect(1, 14, 4, 1);
+      ctx.fillRect(1, 11, 1, 4);
+      ctx.fillRect(11, 14, 4, 1);
+      ctx.fillRect(14, 11, 1, 4);
       ctx.fillStyle = primary;
-      ctx.fillRect(6, 6, 4, 4);
+      ctx.fillRect(5, 5, 6, 6);
       ctx.fillStyle = bright;
       ctx.fillRect(7, 7, 2, 2);
     });
 
-  const baseCyan = makeBaseTex('#0098b8', '#78ffff', '#0a2536');
-  const baseOrange = makeBaseTex('#c44d00', '#ffbe66', '#36180a');
+  const baseCyan = makeBaseTex('#009fc4', '#8cffff', '#081f2e');
+  const baseOrange = makeBaseTex('#cf5200', '#ffca78', '#2e1408');
 
   const chasm = makePixelTexture(16, 16, (ctx) => {
-    ctx.fillStyle = '#050b16';
+    ctx.fillStyle = '#040914';
     ctx.fillRect(0, 0, 16, 16);
-    ctx.fillStyle = '#091b33';
+    ctx.fillStyle = '#0a1e38';
     ctx.fillRect(0, 0, 16, 1);
     ctx.fillRect(0, 0, 1, 16);
-    ctx.fillStyle = '#0f3057';
+    ctx.fillStyle = '#113b69';
     ctx.fillRect(7, 7, 2, 2);
   });
   chasm.wrapS = THREE.RepeatWrapping;
   chasm.wrapT = THREE.RepeatWrapping;
-  chasm.repeat.set(32, 22);
+  chasm.repeat.set(34, 24);
 
   return {
     units: {
