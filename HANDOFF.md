@@ -48,7 +48,7 @@
 - **游戏性与渲染修复**：修复高地悬崖穿模、重装击退/眩晕死尸或无敌目标、狙击穿墙锁敌空放、高速子弹穿透、`CANYON DECK` 斜坡横置、A\* 不可达直线撞墙、触旗蓝方优先偏差、训练营第 4 步遗留 `carryingFlag`、视角平移 `yaw` 反转、高台点击偏移、技能悬停提示被裁切、眩晕冷却显示 `0.0s`、失焦卡键/卡框选、BGM 军鼓死代码等。
 - **已发布版本**：[`v1.0.1`](https://github.com/bochi-z/flag-war/releases/tag/v1.0.1)（含 `flag-war-v1.0.1-web.zip`、`flag-war-v1.0.1-web.tar.gz`、`SHA256SUMS.txt`）。
 
-### B. 本次 PR（`feat/ai-response-time-and-tests`）新增内容（仅提交 PR，**未发布新 Release**）
+### B. AI 响应时间、单元测试与交接文档（已合并至 `main`，PR #5，**未发布新 Release**）
 1. **分难度 AI 指挥官响应时间**（`src/game/ai.ts`）：
    - `easy`（新兵 AI）：`0.75s – 1.25s` 响应窗口，常规巡逻周期 `1.20s`
    - `normal`（老兵 AI）：`0.35s – 0.60s` 响应窗口，常规巡逻周期 `0.65s`
@@ -73,9 +73,9 @@
 
 ## 5. 当前状态与常用命令
 
-- **分支状态**：
-  - `main`：包含 `v1.0.1` 全部审计修复，已部署至 GitHub Pages 并已发布 Release `v1.0.1`。
-  - `feat/ai-response-time-and-tests`：包含 AI 响应时间、15 项单元测试、CI 接入与本交接文档，已提交 PR 等待审阅合并（**按要求未发布新 Release**）。
+- **分支与发布状态**：
+  - `main`：已合并 PR #4（`v1.0.1` 审计修复）与 PR #5（分难度 AI 响应时间 + 15 项单元测试 + CI 接入 + 文档更新），并自动部署至 GitHub Pages；无残留特性分支。
+  - **最新已发布 Release**：[`v1.0.1`](https://github.com/bochi-z/flag-war/releases/tag/v1.0.1)（PR #5 内容当前位于 `main`，尚未打新版本标签发布）。
 - **常用命令**：
   ```bash
   npm test        # Node 22 原生运行 tests/*.test.ts（无需安装额外测试框架）
@@ -89,7 +89,7 @@
 ## 6. 推荐的后续迭代方向
 
 新对话可直接基于以下方向继续演进：
-1. **合并本 PR 后按需发布 `v1.1.0`**：在合并 `feat/ai-response-time-and-tests` 后，更新 `package.json` 版本号并创建 `v1.1.0` Release，即可由 `release.yml` 自动测试并打包产物。
+1. **按需发布 `v1.1.0`**：当前 `main` 已包含 AI 响应时间与单测体系；如需对外发版，将 `package.json` 版本号更新为 `1.1.0` 并创建 `v1.1.0` Release，即可由 `release.yml` 自动测试并打包上传产物。
 2. **扩充核心战斗与边界单测**：为 `engine.ts` 的 `updateProjectiles`（线段防穿透）、`updateFlags`（近距公平归旗/抢旗）、`resolveUnitSeparation`（完全重叠脱困）及 `audio.ts` 节拍逻辑补充更细粒度单测。
 3. **锁定依赖版本**：在具备 npm 外网的环境中生成并提交 `package-lock.json`，将 CI 中的 `npm install` 切换为 `npm ci` 以实现完全可复现构建。
 4. **游戏体验扩展**：例如加入战局回放/小地图、支持自定义 AI 难度参数或增加第 4 张对称地图与新职业技能。
