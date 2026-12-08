@@ -1,16 +1,21 @@
 import { CLASS_SPECS, type Difficulty, type MatchState, type UnitState } from './types';
 import { checkLineOfSight } from './maps';
 
-interface AiConfig {
-  thinkInterval: number;
+export interface AiConfig {
+  /** Minimum commander reaction delay (seconds) when responding to tactical events */
+  responseMin: number;
+  /** Maximum commander reaction delay (seconds) when responding to tactical events */
+  responseMax: number;
+  /** Routine patrol / micro-adjustment cadence (seconds) when no new tactical event occurred */
+  patrolInterval: number;
   abilityChance: number;
   laneJitter: number;
 }
 
-const AI_CONFIGS: Record<Difficulty, AiConfig> = {
-  easy: { thinkInterval: 0.95, abilityChance: 0.35, laneJitter: 2.2 },
-  normal: { thinkInterval: 0.48, abilityChance: 0.72, laneJitter: 1.0 },
-  hard: { thinkInterval: 0.24, abilityChance: 0.96, laneJitter: 0.45 },
+export const AI_CONFIGS: Record<Difficulty, AiConfig> = {
+  easy: { responseMin: 0.75, responseMax: 1.25, patrolInterval: 1.2, abilityChance: 0.35, laneJitter: 2.2 },
+  normal: { responseMin: 0.35, responseMax: 0.6, patrolInterval: 0.65, abilityChance: 0.72, laneJitter: 1.0 },
+  hard: { responseMin: 0.12, responseMax: 0.22, patrolInterval: 0.3, abilityChance: 0.96, laneJitter: 0.45 },
 };
 
 export interface AiCallbacks {
@@ -19,17 +24,105 @@ export interface AiCallbacks {
   triggerAbility: (unit: UnitState) => void;
 }
 
+interface TacticalSnapshot {
+  cyanFlagStatus: MatchState['flags']['cyan']['status'];
+  cyanFlagCarrier: string | null;
+  orangeFlagStatus: MatchState['flags']['orange']['status'];
+  orangeFlagCarrier: string | null;
+  suddenDeath: boolean;
+  orangeAliveMask: number;
+  cyanAliveMask: number;
+  closeThreatMask: number;
+}
+
 export class EnemyCommanderAI {
-  private thinkTimer = 0.4;
+  private readonly rng: () => number;
+  private initialized = false;
+  private reactionTimer: number | null = null;
+  private patrolTimer = 0;
+  private lastSnapshot: TacticalSnapshot | null = null;
   private preferredFlank = 1; // 1 = bottom, -1 = top
   private flankSwapTimer = 14;
   private heavyLaneOffset = 0;
 
+  constructor(rng: () => number = Math.random) {
+    this.rng = rng;
+  }
+
   public reset(): void {
-    this.thinkTimer = 0.35;
-    this.preferredFlank = Math.random() < 0.5 ? 1 : -1;
-    this.flankSwapTimer = 12 + Math.random() * 8;
-    this.heavyLaneOffset = Math.random() - 0.5;
+    this.initialized = false;
+    this.reactionTimer = null;
+    this.patrolTimer = 0;
+    this.lastSnapshot = null;
+    this.preferredFlank = this.rng() < 0.5 ? 1 : -1;
+    this.flankSwapTimer = 12 + this.rng() * 8;
+    this.heavyLaneOffset = this.rng() - 0.5;
+  }
+
+  public getPendingReactionTime(): number | null {
+    return this.reactionTimer;
+  }
+
+  private sampleResponseDelay(cfg: AiConfig): number {
+    const r = Math.max(0, Math.min(1, this.rng()));
+    return cfg.responseMin + r * (cfg.responseMax - cfg.responseMin);
+  }
+
+  private buildSnapshot(state: MatchState): TacticalSnapshot {
+    let orangeAliveMask = 0;
+    let cyanAliveMask = 0;
+    let closeThreatMask = 0;
+
+    const aliveCyan: UnitState[] = [];
+    const aliveOrange: UnitState[] = [];
+    for (const u of state.units) {
+      if (!u.alive) continue;
+      const bit = 1 << u.slotIndex;
+      if (u.team === 'orange') {
+        orangeAliveMask |= bit;
+        aliveOrange.push(u);
+      } else {
+        cyanAliveMask |= bit;
+        aliveCyan.push(u);
+      }
+    }
+
+    for (const ou of aliveOrange) {
+      const threatRadius = ou.unitClass === 'sniper' ? 5.5 : ou.unitClass === 'heavy' ? 3.2 : 4.0;
+      for (const cu of aliveCyan) {
+        if (Math.hypot(cu.x - ou.x, cu.z - ou.z) <= threatRadius) {
+          closeThreatMask |= 1 << ou.slotIndex;
+          break;
+        }
+      }
+    }
+
+    return {
+      cyanFlagStatus: state.flags.cyan.status,
+      cyanFlagCarrier: state.flags.cyan.carrierId,
+      orangeFlagStatus: state.flags.orange.status,
+      orangeFlagCarrier: state.flags.orange.carrierId,
+      suddenDeath: state.suddenDeath,
+      orangeAliveMask,
+      cyanAliveMask,
+      closeThreatMask,
+    };
+  }
+
+  private hasTacticalEvent(prev: TacticalSnapshot, curr: TacticalSnapshot): boolean {
+    if (
+      prev.cyanFlagStatus !== curr.cyanFlagStatus ||
+      prev.cyanFlagCarrier !== curr.cyanFlagCarrier ||
+      prev.orangeFlagStatus !== curr.orangeFlagStatus ||
+      prev.orangeFlagCarrier !== curr.orangeFlagCarrier ||
+      prev.suddenDeath !== curr.suddenDeath ||
+      prev.orangeAliveMask !== curr.orangeAliveMask ||
+      prev.cyanAliveMask !== curr.cyanAliveMask
+    ) {
+      return true;
+    }
+    // Trigger on new close-range threat entry (ignore threat exit to avoid boundary chatter)
+    return (curr.closeThreatMask & ~prev.closeThreatMask) !== 0;
   }
 
   private moveIfNeeded(unit: UnitState, x: number, z: number, cb: AiCallbacks): void {
@@ -46,18 +139,48 @@ export class EnemyCommanderAI {
   public update(state: MatchState, dt: number, cb: AiCallbacks): void {
     if (state.phase !== 'playing') return;
 
+    const cfg = AI_CONFIGS[state.difficulty];
+
     this.flankSwapTimer -= dt;
     if (this.flankSwapTimer <= 0) {
       this.preferredFlank *= -1;
-      this.flankSwapTimer = 12 + Math.random() * 10;
-      this.heavyLaneOffset = Math.random() - 0.5;
+      this.flankSwapTimer = 12 + this.rng() * 10;
+      this.heavyLaneOffset = this.rng() - 0.5;
     }
 
-    const cfg = AI_CONFIGS[state.difficulty];
-    this.thinkTimer -= dt;
-    if (this.thinkTimer > 0) return;
-    this.thinkTimer = cfg.thinkInterval;
+    const currentSnapshot = this.buildSnapshot(state);
 
+    if (!this.initialized) {
+      this.initialized = true;
+      this.lastSnapshot = currentSnapshot;
+      this.reactionTimer = this.sampleResponseDelay(cfg);
+      this.patrolTimer = cfg.patrolInterval;
+    } else if (this.lastSnapshot && this.hasTacticalEvent(this.lastSnapshot, currentSnapshot)) {
+      // Event detected: start unified reaction window if idle; never reset an active countdown
+      if (this.reactionTimer === null) {
+        this.reactionTimer = this.sampleResponseDelay(cfg);
+      }
+      this.lastSnapshot = currentSnapshot;
+    } else {
+      this.lastSnapshot = currentSnapshot;
+    }
+
+    if (this.reactionTimer !== null) {
+      this.reactionTimer -= dt;
+      if (this.reactionTimer > 0) return;
+      this.reactionTimer = null;
+      this.patrolTimer = cfg.patrolInterval;
+    } else {
+      this.patrolTimer -= dt;
+      if (this.patrolTimer > 0) return;
+      this.patrolTimer = cfg.patrolInterval;
+    }
+
+    this.issueSquadOrders(state, cfg, cb);
+    this.lastSnapshot = this.buildSnapshot(state);
+  }
+
+  private issueSquadOrders(state: MatchState, cfg: AiConfig, cb: AiCallbacks): void {
     const orangeUnits = state.units.filter((u) => u.team === 'orange' && u.alive);
     const cyanUnits = state.units.filter((u) => u.team === 'cyan' && u.alive);
     if (orangeUnits.length === 0) return;
@@ -173,7 +296,7 @@ export class EnemyCommanderAI {
     cb: AiCallbacks
   ): void {
     if (unit.abilityCooldown > 0 || unit.stunTimer > 0) return;
-    if (Math.random() > cfg.abilityChance) return;
+    if (this.rng() > cfg.abilityChance) return;
 
     const nearest = this.findNearest(unit, enemies);
     const dist = nearest ? Math.hypot(nearest.x - unit.x, nearest.z - unit.z) : Infinity;
