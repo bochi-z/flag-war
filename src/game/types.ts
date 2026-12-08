@@ -334,3 +334,5 @@ export const MATCH_DURATION = 180; // 3 minutes
 export const FLAG_DROP_RETURN_TIME = 12; // 12 seconds auto-return
 export const FLAG_CARRIER_SPEED_MULT = 0.85; // 15% slower
 export const UNIT_RESPAWN_TIME = 5.0;
+export const HEAVY_SHIELD_MAX = 85;
+export const MAX_PARTICLES = 320;

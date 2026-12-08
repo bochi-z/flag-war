@@ -1,4 +1,4 @@
-import { CLASS_SPECS, Difficulty, MatchState, UnitState } from './types';
+import { CLASS_SPECS, type Difficulty, type MatchState, type UnitState } from './types';
 import { checkLineOfSight } from './maps';
 
 interface AiConfig {
@@ -23,11 +23,24 @@ export class EnemyCommanderAI {
   private thinkTimer = 0.4;
   private preferredFlank = 1; // 1 = bottom, -1 = top
   private flankSwapTimer = 14;
+  private heavyLaneOffset = 0;
 
   public reset(): void {
     this.thinkTimer = 0.35;
     this.preferredFlank = Math.random() < 0.5 ? 1 : -1;
     this.flankSwapTimer = 12 + Math.random() * 8;
+    this.heavyLaneOffset = Math.random() - 0.5;
+  }
+
+  private moveIfNeeded(unit: UnitState, x: number, z: number, cb: AiCallbacks): void {
+    if (
+      unit.order.type === 'move' &&
+      unit.path.length > 0 &&
+      Math.hypot(unit.order.targetX - x, unit.order.targetZ - z) < 0.85
+    ) {
+      return;
+    }
+    cb.commandMove(unit, x, z);
   }
 
   public update(state: MatchState, dt: number, cb: AiCallbacks): void {
@@ -37,6 +50,7 @@ export class EnemyCommanderAI {
     if (this.flankSwapTimer <= 0) {
       this.preferredFlank *= -1;
       this.flankSwapTimer = 12 + Math.random() * 10;
+      this.heavyLaneOffset = Math.random() - 0.5;
     }
 
     const cfg = AI_CONFIGS[state.difficulty];
@@ -62,7 +76,7 @@ export class EnemyCommanderAI {
     for (const unit of orangeUnits) {
       // 1. If carrying the enemy flag, sprint straight home!
       if (unit.carryingFlag) {
-        cb.commandMove(unit, orangeFlag.homeX, orangeFlag.homeZ);
+        this.moveIfNeeded(unit, orangeFlag.homeX, orangeFlag.homeZ, cb);
         this.considerAbility(state, unit, cyanUnits, cfg, cb);
         continue;
       }
@@ -71,7 +85,7 @@ export class EnemyCommanderAI {
       if (orangeFlag.status === 'dropped') {
         const dOwnDrop = Math.hypot(unit.x - orangeFlag.x, unit.z - orangeFlag.z);
         if (dOwnDrop < 11 || unit.unitClass === 'scout' || unit.unitClass === 'heavy') {
-          cb.commandMove(unit, orangeFlag.x, orangeFlag.z);
+          this.moveIfNeeded(unit, orangeFlag.x, orangeFlag.z, cb);
           this.considerAbility(state, unit, cyanUnits, cfg, cb);
           continue;
         }
@@ -79,7 +93,7 @@ export class EnemyCommanderAI {
 
       // 3. Enemy flag dropped -> grab it to continue the capture!
       if (cyanFlag.status === 'dropped' && (unit.unitClass === 'scout' || unit.unitClass === 'heavy')) {
-        cb.commandMove(unit, cyanFlag.x, cyanFlag.z);
+        this.moveIfNeeded(unit, cyanFlag.x, cyanFlag.z, cb);
         this.considerAbility(state, unit, cyanUnits, cfg, cb);
         continue;
       }
@@ -94,20 +108,20 @@ export class EnemyCommanderAI {
           if (unit.x > 13 && distToFlag > 9) {
             // Take a flank lane across midfield first
             const flankZ = this.preferredFlank > 0 ? state.map.height - 2.5 : 2.5;
-            cb.commandMove(unit, 10.5, flankZ);
+            this.moveIfNeeded(unit, 10.5, flankZ, cb);
           } else {
-            cb.commandMove(unit, cyanFlag.x, cyanFlag.z);
+            this.moveIfNeeded(unit, cyanFlag.x, cyanFlag.z, cb);
           }
         } else if (orangeCarrier) {
           // Escort friendly carrier
-          cb.commandMove(unit, orangeCarrier.x - 1.5, orangeCarrier.z);
+          this.moveIfNeeded(unit, orangeCarrier.x - 1.5, orangeCarrier.z, cb);
         } else {
-          cb.commandMove(unit, cyanFlag.homeX, cyanFlag.homeZ);
+          this.moveIfNeeded(unit, cyanFlag.homeX, cyanFlag.homeZ, cb);
         }
       } else if (unit.unitClass === 'heavy') {
         if (orangeCarrier) {
           // Bodyguard the friendly carrier from behind/front
-          cb.commandMove(unit, orangeCarrier.x - 1.6, orangeCarrier.z);
+          this.moveIfNeeded(unit, orangeCarrier.x - 1.6, orangeCarrier.z, cb);
         } else if (cyanCarrier) {
           // Intercept the enemy flag carrier
           cb.commandAttack(unit, cyanCarrier);
@@ -117,8 +131,8 @@ export class EnemyCommanderAI {
           if (nearestEnemy && Math.hypot(nearestEnemy.x - unit.x, nearestEnemy.z - unit.z) < 6.5) {
             cb.commandAttack(unit, nearestEnemy);
           } else {
-            const jz = (Math.random() - 0.5) * cfg.laneJitter;
-            cb.commandMove(unit, cyanFlag.x + 1.2, cyanFlag.z + jz);
+            const jz = this.heavyLaneOffset * cfg.laneJitter;
+            this.moveIfNeeded(unit, cyanFlag.x + 1.2, cyanFlag.z + jz, cb);
           }
         }
       } else {
@@ -128,11 +142,11 @@ export class EnemyCommanderAI {
           if (d <= CLASS_SPECS.sniper.range * 0.9) {
             cb.commandAttack(unit, cyanCarrier);
           } else {
-            cb.commandMove(unit, (cyanCarrier.x + orangeFlag.homeX) * 0.5, cyanCarrier.z);
+            this.moveIfNeeded(unit, (cyanCarrier.x + orangeFlag.homeX) * 0.5, cyanCarrier.z, cb);
           }
         } else if (orangeCarrier) {
           // Cover the carrier's escape route from midrange
-          cb.commandMove(unit, Math.min(21, orangeCarrier.x + 3.5), orangeCarrier.z);
+          this.moveIfNeeded(unit, Math.min(21, orangeCarrier.x + 3.5), orangeCarrier.z, cb);
         } else {
           // Hold tactical high-ground / mid overwatch
           const overwatchX = state.difficulty === 'easy' ? 18.5 : 16.0;
@@ -140,9 +154,9 @@ export class EnemyCommanderAI {
           const nearestEnemy = this.findNearest(unit, cyanUnits);
           if (nearestEnemy && Math.hypot(nearestEnemy.x - unit.x, nearestEnemy.z - unit.z) < 5.5) {
             // Kite slightly back toward Orange side
-            cb.commandMove(unit, Math.min(22.5, unit.x + 2.5), unit.z);
+            this.moveIfNeeded(unit, Math.min(22.5, unit.x + 2.5), unit.z, cb);
           } else {
-            cb.commandMove(unit, overwatchX, overwatchZ);
+            this.moveIfNeeded(unit, overwatchX, overwatchZ, cb);
           }
         }
       }

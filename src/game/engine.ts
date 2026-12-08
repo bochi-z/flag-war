@@ -1,17 +1,26 @@
 import {
   CLASS_SPECS,
-  Difficulty,
+  type Difficulty,
   FLAG_CARRIER_SPEED_MULT,
   FLAG_DROP_RETURN_TIME,
+  HEAVY_SHIELD_MAX,
   MATCH_DURATION,
-  MapId,
-  MatchState,
-  Team,
+  MAX_PARTICLES,
+  type MapId,
+  type MatchState,
+  type Team,
   UNIT_RESPAWN_TIME,
-  UnitClass,
-  UnitState,
+  type UnitClass,
+  type UnitState,
 } from './types';
-import { MAP_CATALOG, checkLineOfSight, findPath, getSurfaceHeight, isWalkable } from './maps';
+import {
+  MAP_CATALOG,
+  canStepBetween,
+  checkLineOfSight,
+  findNearestWalkable,
+  findPath,
+  getSurfaceHeight,
+} from './maps';
 import { EnemyCommanderAI } from './ai';
 import { SoundEngine } from './audio';
 import { TutorialDirector } from './tutorial';
@@ -24,6 +33,22 @@ function formatClock(sec: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function distPointToSegment2D(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz;
+  if (lenSq < 1e-8) return Math.hypot(px - ax, pz - az);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+  return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
 }
 
 export class GameEngine {
@@ -220,10 +245,14 @@ export class GameEngine {
     this.sound.playSelect();
   }
 
-  public selectUnitsByIds(ids: Set<string>): void {
+  public selectUnitsByIds(ids: Set<string>, additive = false): void {
     if (ids.size === 0) return;
     this.getPlayerUnits().forEach((u) => {
-      u.selected = ids.has(u.id);
+      if (ids.has(u.id)) {
+        u.selected = true;
+      } else if (!additive) {
+        u.selected = false;
+      }
     });
     this.sound.playSelect();
   }
@@ -231,6 +260,8 @@ export class GameEngine {
   public commandSelectedMove(worldX: number, worldZ: number): void {
     const selected = this.getPlayerUnits().filter((u) => u.selected && u.alive);
     if (selected.length === 0) return;
+
+    const anchor = findNearestWalkable(this.state.map, worldX, worldZ);
 
     const offsets =
       selected.length === 1
@@ -248,17 +279,17 @@ export class GameEngine {
 
     selected.forEach((unit, i) => {
       const off = offsets[i] ?? { dx: 0, dz: 0 };
-      this.commandUnitMove(unit, worldX + off.dx, worldZ + off.dz);
+      this.commandUnitMove(unit, anchor.x + off.dx, anchor.z + off.dz);
     });
 
-    const h = getSurfaceHeight(this.state.map, worldX, worldZ);
-    this.spawnRing(worldX, h + 0.06, worldZ, 0.9, 0x00f6ff, 0.36);
+    const h = getSurfaceHeight(this.state.map, anchor.x, anchor.z);
+    this.spawnRing(anchor.x, h + 0.06, anchor.z, 0.9, 0x00f6ff, 0.36);
     this.state.orderMarkers.push({
       id: this.nextId++,
       kind: 'move',
-      x: worldX,
+      x: anchor.x,
       y: h + 0.14,
-      z: worldZ,
+      z: anchor.z,
       color: 0x00f6ff,
       life: 0.55,
       maxLife: 0.55,
@@ -364,7 +395,7 @@ export class GameEngine {
     const teamColor = unit.team === 'cyan' ? 0x00f6ff : 0xff7b00;
 
     if (unit.unitClass === 'heavy') {
-      unit.shield = 85;
+      unit.shield = HEAVY_SHIELD_MAX;
       unit.shieldTimer = 3.5;
       unit.skillAnimTimer = 0.55;
       // Double shockwave rings + heavy spark debris
@@ -379,15 +410,31 @@ export class GameEngine {
         const dz = enemy.z - unit.z;
         const d = Math.hypot(dx, dz);
         if (d <= 2.95) {
-          this.applyDamage(enemy, 30, unit);
+          const hit = this.applyDamage(enemy, 30, unit);
+          if (!hit || !enemy.alive) continue;
           enemy.stunTimer = Math.max(enemy.stunTimer, 1.3);
           this.spawnPopup(enemy.x, enemy.y + 1.6, enemy.z, t.popups.stunned, '#ffdd44', 1.08);
           if (d > 0.05) {
-            const nx = enemy.x + (dx / d) * 0.95;
-            const nz = enemy.z + (dz / d) * 0.95;
-            if (isWalkable(this.state.map, nx, nz)) {
-              enemy.x = nx;
-              enemy.z = nz;
+            const kbSteps = 4;
+            const stepLen = 0.95 / kbSteps;
+            const dirX = dx / d;
+            const dirZ = dz / d;
+            let moved = false;
+            for (let s = 0; s < kbSteps; s++) {
+              const nx = enemy.x + dirX * stepLen;
+              const nz = enemy.z + dirZ * stepLen;
+              if (canStepBetween(this.state.map, enemy.x, enemy.z, nx, nz)) {
+                enemy.x = nx;
+                enemy.z = nz;
+                moved = true;
+              } else {
+                break;
+              }
+            }
+            if (moved) {
+              enemy.y = getSurfaceHeight(this.state.map, enemy.x, enemy.z);
+              enemy.path = [];
+              enemy.repathTimer = 0;
             }
           }
         }
@@ -398,7 +445,8 @@ export class GameEngine {
 
     if (unit.unitClass === 'sniper') {
       unit.skillAnimTimer = 0.48;
-      const target = this.pickBestCombatTarget(unit, 13.0, true);
+      // checkLineOfSight already allows firing through low cover barriers while rejecting solid walls
+      const target = this.pickBestCombatTarget(unit, 13.0);
       let dirX = Math.cos(unit.facing);
       let dirZ = Math.sin(unit.facing);
       if (target) {
@@ -414,7 +462,7 @@ export class GameEngine {
       let endX = unit.x + dirX * maxLen;
       let endZ = unit.z + dirZ * maxLen;
 
-      const steps = 40;
+      const steps = 64;
       for (let i = 1; i <= steps; i++) {
         const distStep = (i / steps) * maxLen;
         const px = unit.x + dirX * distStep;
@@ -474,9 +522,10 @@ export class GameEngine {
         if (proj < 0 || proj > actualLen) continue;
         const perp = Math.abs(ex * -dirZ + ez * dirX);
         if (perp <= 0.75) {
-          this.applyDamage(enemy, 70, unit, t.popups.rail);
-          this.spawnBurst(enemy.x, enemy.y + 0.55, enemy.z, 0xffffff, 16, 6.0);
-          this.spawnRing(enemy.x, enemy.y + 0.2, enemy.z, 1.35, 0xffdd44, 0.34);
+          if (this.applyDamage(enemy, 70, unit, t.popups.rail)) {
+            this.spawnBurst(enemy.x, enemy.y + 0.55, enemy.z, 0xffffff, 16, 6.0);
+            this.spawnRing(enemy.x, enemy.y + 0.2, enemy.z, 1.35, 0xffdd44, 0.34);
+          }
         }
       }
       unit.muzzleFlash = 0.26;
@@ -659,6 +708,9 @@ export class GameEngine {
           unit.dashDirZ = dz / len;
         } else {
           unit.path.shift();
+          if (unit.path.length === 0 && unit.order.type === 'move') {
+            unit.order.type = 'idle';
+          }
         }
       }
       moveX = unit.dashDirX;
@@ -673,7 +725,7 @@ export class GameEngine {
         this.dashAfterimageAccum.set(unit.id, acc);
       }
 
-      if (Math.random() < 0.9) {
+      if (Math.random() < 0.9 && this.state.particles.length < MAX_PARTICLES) {
         this.state.particles.push({
           x: unit.x,
           y: unit.y + 0.38,
@@ -706,12 +758,12 @@ export class GameEngine {
     if (moveX !== 0 || moveZ !== 0) {
       const nextX = unit.x + moveX * speed * dt;
       const nextZ = unit.z + moveZ * speed * dt;
-      if (isWalkable(this.state.map, nextX, nextZ)) {
+      if (canStepBetween(this.state.map, unit.x, unit.z, nextX, nextZ)) {
         unit.x = nextX;
         unit.z = nextZ;
-      } else if (isWalkable(this.state.map, nextX, unit.z)) {
+      } else if (canStepBetween(this.state.map, unit.x, unit.z, nextX, unit.z)) {
         unit.x = nextX;
-      } else if (isWalkable(this.state.map, unit.x, nextZ)) {
+      } else if (canStepBetween(this.state.map, unit.x, unit.z, unit.x, nextZ)) {
         unit.z = nextZ;
       } else {
         unit.dashTimer = 0;
@@ -727,21 +779,21 @@ export class GameEngine {
     unit.y = getSurfaceHeight(this.state.map, unit.x, unit.z);
 
     if (unit.fireCooldown <= 0) {
-      const target = this.pickBestCombatTarget(unit, spec.range, false);
+      const target = this.pickBestCombatTarget(unit, spec.range);
       if (target) {
         this.firePrimaryWeapon(unit, target);
       }
     }
   }
 
-  private pickBestCombatTarget(unit: UnitState, range: number, ignoreCover: boolean): UnitState | null {
+  private pickBestCombatTarget(unit: UnitState, range: number): UnitState | null {
     if (unit.order.type === 'attack' && unit.order.targetUnitId) {
       const forced = this.state.units.find((u) => u.id === unit.order.targetUnitId && u.alive);
       if (forced) {
         const d = Math.hypot(forced.x - unit.x, forced.z - unit.z);
         if (d <= range) {
           const los = checkLineOfSight(this.state.map, unit.x, unit.z, forced.x, forced.z);
-          if (los.clear || ignoreCover) return forced;
+          if (los.clear) return forced;
         }
       }
     }
@@ -836,8 +888,13 @@ export class GameEngine {
     this.sound.playShoot(unit.unitClass);
   }
 
-  private applyDamage(target: UnitState, rawDamage: number, attacker: UnitState, tag?: string): void {
-    if (!target.alive || target.invulnTimer > 0) return;
+  private applyDamage(
+    target: UnitState,
+    rawDamage: number,
+    attacker: UnitState | null,
+    tag?: string
+  ): boolean {
+    if (!target.alive || target.invulnTimer > 0) return false;
     const t = i18n.t();
 
     let dmg = rawDamage;
@@ -851,7 +908,9 @@ export class GameEngine {
 
     if (dmg > 0) {
       target.hp -= dmg;
-      attacker.stats.damageDealt += Math.round(dmg);
+      if (attacker) {
+        attacker.stats.damageDealt += Math.round(dmg);
+      }
     }
 
     target.hitFlash = 0.12;
@@ -861,7 +920,12 @@ export class GameEngine {
       this.spawnPopup(target.x, target.y + 1.25, target.z, `${t.popups.shield} -${Math.round(absorbed)}`, '#8cffff', 0.88);
     } else if (dmg > 0) {
       const label = tag ? `-${Math.round(dmg)} ${tag}` : `-${Math.round(dmg)}`;
-      const popColor = tag === t.popups.rail ? '#ffdd44' : attacker.team === 'cyan' ? '#8cffff' : '#ff9955';
+      const popColor =
+        tag === t.popups.rail
+          ? '#ffdd44'
+          : attacker?.team === 'cyan'
+            ? '#8cffff'
+            : '#ff9955';
       this.spawnPopup(target.x, target.y + 1.25, target.z, label, popColor, tag ? 1.1 : 0.92);
     }
 
@@ -871,7 +935,9 @@ export class GameEngine {
       target.respawnTimer = this.state.phase === 'tutorial' && target.team === 'orange' ? 9999 : UNIT_RESPAWN_TIME;
       target.path = [];
       target.stats.deaths += 1;
-      attacker.stats.kills += 1;
+      if (attacker) {
+        attacker.stats.kills += 1;
+      }
 
       const burstColor = target.team === 'cyan' ? 0x00f6ff : 0xff7b00;
       this.spawnBurst(target.x, target.y + 0.5, target.z, burstColor, 22, 6.0);
@@ -884,16 +950,19 @@ export class GameEngine {
         const enemyTeam: Team = target.team === 'cyan' ? 'orange' : 'cyan';
         const flag = this.state.flags[enemyTeam];
         if (flag.carrierId === target.id) {
+          const safeDrop = findNearestWalkable(this.state.map, target.x, target.z);
           flag.status = 'dropped';
           flag.carrierId = null;
-          flag.x = target.x;
-          flag.z = target.z;
+          flag.x = safeDrop.x;
+          flag.z = safeDrop.z;
           flag.y = getSurfaceHeight(this.state.map, flag.x, flag.z);
           flag.dropTimer = FLAG_DROP_RETURN_TIME;
-          this.logTimeline(
-            attacker.team,
-            t.timeline.dropped(attacker.team, t.classes[attacker.unitClass].short, enemyTeam)
-          );
+          if (attacker) {
+            this.logTimeline(
+              attacker.team,
+              t.timeline.dropped(attacker.team, t.classes[attacker.unitClass].short, enemyTeam)
+            );
+          }
           this.showBanner(
             t.banners.flagDropped(enemyTeam),
             t.banners.flagDroppedSub,
@@ -903,6 +972,7 @@ export class GameEngine {
         }
       }
     }
+    return true;
   }
 
   private resolveUnitSeparation(dt: number): void {
@@ -911,21 +981,29 @@ export class GameEngine {
       for (let j = i + 1; j < alive.length; j++) {
         const a = alive[i];
         const b = alive[j];
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const dist = Math.hypot(dx, dz);
+        let dx = b.x - a.x;
+        let dz = b.z - a.z;
+        let dist = Math.hypot(dx, dz);
         const minDist = 0.72;
-        if (dist > 0.001 && dist < minDist) {
-          const push = ((minDist - dist) / minDist) * 2.8 * dt;
+        if (dist < minDist) {
+          if (dist <= 0.001) {
+            const angle = i * 2.1 + j * 1.3;
+            dx = Math.cos(angle);
+            dz = Math.sin(angle);
+            dist = 1;
+          }
+          const push = ((minDist - Math.min(dist, minDist)) / minDist) * 2.8 * dt;
           const nx = (dx / dist) * push;
           const nz = (dz / dist) * push;
-          if (isWalkable(this.state.map, a.x - nx, a.z - nz)) {
+          if (canStepBetween(this.state.map, a.x, a.z, a.x - nx, a.z - nz)) {
             a.x -= nx;
             a.z -= nz;
+            a.y = getSurfaceHeight(this.state.map, a.x, a.z);
           }
-          if (isWalkable(this.state.map, b.x + nx, b.z + nz)) {
+          if (canStepBetween(this.state.map, b.x, b.z, b.x + nx, b.z + nz)) {
             b.x += nx;
             b.z += nz;
+            b.y = getSurfaceHeight(this.state.map, b.x, b.z);
           }
         }
       }
@@ -943,8 +1021,12 @@ export class GameEngine {
       if (flag.status === 'carried') {
         const carrier = this.state.units.find((u) => u.id === flag.carrierId && u.alive);
         if (!carrier) {
+          const safeDrop = findNearestWalkable(this.state.map, flag.x, flag.z);
           flag.status = 'dropped';
           flag.carrierId = null;
+          flag.x = safeDrop.x;
+          flag.z = safeDrop.z;
+          flag.y = getSurfaceHeight(this.state.map, flag.x, flag.z);
           flag.dropTimer = FLAG_DROP_RETURN_TIME;
           continue;
         }
@@ -1002,13 +1084,26 @@ export class GameEngine {
           }
         }
 
+        // Select the closest eligible unit touching the flag to avoid team-order bias
+        let bestUnit: UnitState | null = null;
+        let bestDist = 0.92;
         for (const unit of this.state.units) {
           if (!unit.alive) continue;
+          const canReturn = unit.team === flagTeam && flag.status === 'dropped';
+          const canPickup = unit.team === oppTeam && !unit.carryingFlag;
+          if (!canReturn && !canPickup) continue;
           const d = Math.hypot(unit.x - flag.x, unit.z - flag.z);
-          if (d > 0.92) continue;
+          if (d <= bestDist) {
+            if (!bestUnit || d < bestDist - 1e-4 || (canReturn && bestUnit.team !== flagTeam)) {
+              bestDist = d;
+              bestUnit = unit;
+            }
+          }
+        }
 
-          if (unit.team === flagTeam && flag.status === 'dropped') {
-            unit.stats.flagReturns += 1;
+        if (bestUnit) {
+          if (bestUnit.team === flagTeam && flag.status === 'dropped') {
+            bestUnit.stats.flagReturns += 1;
             const prevX = flag.x;
             const prevY = flag.y;
             const prevZ = flag.z;
@@ -1017,38 +1112,34 @@ export class GameEngine {
             this.spawnRing(prevX, prevY + 0.15, prevZ, 2.0, col, 0.45);
             this.spawnPopup(prevX, prevY + 1.35, prevZ, t.popups.returned, flagTeam === 'cyan' ? '#00f6ff' : '#ff9944', 1.2);
             this.sound.playFlagReturn();
-            this.logTimeline(flagTeam, t.timeline.returned(flagTeam, t.classes[unit.unitClass].short));
+            this.logTimeline(flagTeam, t.timeline.returned(flagTeam, t.classes[bestUnit.unitClass].short));
             this.showBanner(
               t.banners.returnTitle(flagTeam),
-              t.banners.returnSub(t.classes[unit.unitClass].short),
+              t.banners.returnSub(t.classes[bestUnit.unitClass].short),
               flagTeam === 'cyan' ? '#00f6ff' : '#ff9944',
               2.0
             );
-            break;
-          }
-
-          if (unit.team === oppTeam && !unit.carryingFlag) {
+          } else if (bestUnit.team === oppTeam && !bestUnit.carryingFlag) {
             flag.status = 'carried';
-            flag.carrierId = unit.id;
+            flag.carrierId = bestUnit.id;
             flag.dropTimer = 0;
-            unit.carryingFlag = true;
+            bestUnit.carryingFlag = true;
             const col = oppTeam === 'cyan' ? 0x00f6ff : 0xff7b00;
-            this.spawnRing(unit.x, unit.y + 0.2, unit.z, 2.0, col, 0.45);
-            this.spawnPopup(unit.x, unit.y + 1.45, unit.z, t.popups.flagTaken, '#ffdd44', 1.2);
+            this.spawnRing(bestUnit.x, bestUnit.y + 0.2, bestUnit.z, 2.0, col, 0.45);
+            this.spawnPopup(bestUnit.x, bestUnit.y + 1.45, bestUnit.z, t.popups.flagTaken, '#ffdd44', 1.2);
             this.sound.playFlagPickup();
             this.logTimeline(
               oppTeam,
-              t.timeline.pickedUp(oppTeam, t.classes[unit.unitClass].short, flagTeam)
+              t.timeline.pickedUp(oppTeam, t.classes[bestUnit.unitClass].short, flagTeam)
             );
             this.showBanner(
               oppTeam === 'cyan' ? t.banners.stolenByCyan : t.banners.stolenByOrange,
               oppTeam === 'cyan'
-                ? t.banners.stolenByCyanSub(t.classes[unit.unitClass].short)
+                ? t.banners.stolenByCyanSub(t.classes[bestUnit.unitClass].short)
                 : t.banners.stolenByOrangeSub,
               oppTeam === 'cyan' ? '#00f6ff' : '#ff5533',
               2.3
             );
-            break;
           }
         }
       }
@@ -1087,8 +1178,19 @@ export class GameEngine {
         continue;
       }
 
-      if (this.state.map.cells[gz][gx].blocksLos) {
-        this.spawnBurst(p.x, p.y, p.z, p.color, 5, 2.8);
+      const midX = (p.prevX + p.x) * 0.5;
+      const midZ = (p.prevZ + p.z) * 0.5;
+      const mgx = Math.floor(midX);
+      const mgz = Math.floor(midZ);
+      const hitWallMid =
+        mgx >= 0 &&
+        mgz >= 0 &&
+        mgx < this.state.map.width &&
+        mgz < this.state.map.height &&
+        this.state.map.cells[mgz][mgx].blocksLos;
+
+      if (hitWallMid || this.state.map.cells[gz][gx].blocksLos) {
+        this.spawnBurst(hitWallMid ? midX : p.x, p.y, hitWallMid ? midZ : p.z, p.color, 5, 2.8);
         this.state.projectiles.splice(i, 1);
         continue;
       }
@@ -1096,10 +1198,10 @@ export class GameEngine {
       let consumed = false;
       for (const u of this.state.units) {
         if (!u.alive || u.team === p.team || p.hitIds.has(u.id)) continue;
-        const d = Math.hypot(u.x - p.x, u.z - p.z);
+        const d = distPointToSegment2D(u.x, u.z, p.prevX, p.prevZ, p.x, p.z);
         if (d <= CLASS_SPECS[u.unitClass].radius + 0.25) {
           p.hitIds.add(u.id);
-          const owner = this.state.units.find((o) => o.id === p.ownerId) ?? u;
+          const owner = this.state.units.find((o) => o.id === p.ownerId) ?? null;
           this.applyDamage(u, p.damage, owner);
           this.spawnBurst(p.x, p.y, p.z, p.color, 6, 3.2);
           if (!p.piercing) {
@@ -1209,7 +1311,9 @@ export class GameEngine {
   }
 
   private spawnBurst(x: number, y: number, z: number, color: number, count: number, speed: number): void {
-    for (let i = 0; i < count; i++) {
+    const remaining = Math.max(0, MAX_PARTICLES - this.state.particles.length);
+    const actualCount = Math.min(count, remaining);
+    for (let i = 0; i < actualCount; i++) {
       const angle = Math.random() * Math.PI * 2;
       const spd = (0.3 + Math.random() * 0.7) * speed;
       this.state.particles.push({

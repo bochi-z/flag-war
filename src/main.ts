@@ -1,5 +1,12 @@
 import './style.css';
-import { Difficulty, MapId, Team, UnitClass } from './game/types';
+import {
+  type Difficulty,
+  HEAVY_SHIELD_MAX,
+  type MapId,
+  type Team,
+  UNIT_RESPAWN_TIME,
+  type UnitClass,
+} from './game/types';
 import { MAP_LIST } from './game/maps';
 import {
   renderCommanderPortraitDataUrl,
@@ -17,6 +24,7 @@ const selBox = document.getElementById('selection-box')!;
 const hudTop = document.getElementById('hud-top')!;
 const hudRoster = document.getElementById('hud-roster')!;
 const hudCommandBar = document.getElementById('hud-command-bar')!;
+const skillTooltip = document.getElementById('skill-tooltip')!;
 const helpPopover = document.getElementById('help-popover')!;
 const helpRowsEl = document.getElementById('help-rows')!;
 const eventBanner = document.getElementById('event-banner')!;
@@ -111,8 +119,35 @@ let selectedMapId: MapId = 'neon-bridges';
 let selectedDifficulty: Difficulty = 'normal';
 let shownGameover = false;
 let tabHeld = false;
+let lastStatsRenderMs = 0;
+let lastTutPipKey = '';
+let lastCmdrAvatarTalk = false;
 
 const ABILITY_HOTKEYS = ['Z', 'X', 'C'];
+
+function isDifficulty(val: string | undefined): val is Difficulty {
+  return val === 'easy' || val === 'normal' || val === 'hard';
+}
+
+function hideSkillTooltip(): void {
+  skillTooltip.classList.add('hidden');
+}
+
+function showSkillTooltip(text: string): void {
+  skillTooltip.textContent = text;
+  skillTooltip.classList.remove('hidden');
+}
+
+function makeEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
 
 // ---- Apply Translations Across All Static & Dynamic Chrome ----
 function setText(id: string, value: string): void {
@@ -120,8 +155,28 @@ function setText(id: string, value: string): void {
   if (el) el.textContent = value;
 }
 
+function buildTableHeader(rowEl: HTMLElement, cols: string[]): void {
+  const frag = document.createDocumentFragment();
+  for (const col of cols) {
+    frag.appendChild(makeEl('th', undefined, col));
+  }
+  rowEl.replaceChildren(frag);
+}
+
+function renderGameoverOverlay(): void {
+  const st = engine.state;
+  const t = i18n.t();
+  const won = st.winner === 'cyan';
+  resultTitleEl.textContent = won ? t.victory : t.defeat;
+  resultTitleEl.className = `result-title ${won ? 'win' : 'lose'}`;
+  resultScoreEl.textContent = `${t.cyanSquad} ${st.scores.cyan} — ${st.scores.orange} ${t.orangeCorp}`;
+  renderStatsTable(gameoverTbody, gameoverTimeline);
+}
+
 function applyTranslations(): void {
   const t = i18n.t();
+  document.documentElement.lang = i18n.getLang() === 'zh' ? 'zh-CN' : 'en';
+
   btnLangMenu.textContent = t.langLabel;
   btnLangHud.textContent = t.langLabel;
 
@@ -167,62 +222,64 @@ function applyTranslations(): void {
   setText('lbl-cmdr-name', t.cmdrName);
   btnTutDeploy.textContent = t.deployToMatch;
 
-  // Table headers
-  const thHtml = `
-    <th>${t.colOperative}</th>
-    <th>${t.colCap}</th>
-    <th>${t.colRet}</th>
-    <th>${t.colKo}</th>
-    <th>${t.colDeaths}</th>
-    <th>${t.colDmg}</th>
-    <th>${t.colShielded}</th>
-    <th>${t.colSkills}</th>
-  `;
-  statsTheadRow.innerHTML = thHtml;
-  gameoverTheadRow.innerHTML = thHtml;
+  // Table headers (DOM-safe)
+  const cols = [
+    t.colOperative,
+    t.colCap,
+    t.colRet,
+    t.colKo,
+    t.colDeaths,
+    t.colDmg,
+    t.colShielded,
+    t.colSkills,
+  ];
+  buildTableHeader(statsTheadRow, cols);
+  buildTableHeader(gameoverTheadRow, cols);
 
   // Difficulty buttons
   diffPickerEl.querySelectorAll<HTMLButtonElement>('.diff-btn').forEach((btn) => {
-    const d = btn.dataset.diff as Difficulty;
-    btn.textContent = t.diffNames[d];
+    const d = btn.dataset.diff;
+    if (isDifficulty(d)) {
+      btn.textContent = t.diffNames[d];
+    }
   });
 
-  // Controls Cheatsheet popover
+  // Controls Cheatsheet popover (DOM-safe)
   setText('lbl-help-title', t.helpTitle);
-  helpRowsEl.innerHTML = t.helpRows
-    .map(
-      ([k, d]) => `
-      <div class="help-row">
-        <span class="help-key">${k}</span>
-        <span class="help-desc">${d}</span>
-      </div>`
-    )
-    .join('');
+  const helpFrag = document.createDocumentFragment();
+  for (const [k, d] of t.helpRows) {
+    const row = makeEl('div', 'help-row');
+    row.appendChild(makeEl('span', 'help-key', k));
+    row.appendChild(makeEl('span', 'help-desc', d));
+    helpFrag.appendChild(row);
+  }
+  helpRowsEl.replaceChildren(helpFrag);
 
   renderMapPicker();
   if (engine.state.phase !== 'menu') {
     hudMapNameEl.textContent = t.maps[engine.state.map.id].name;
     buildControlHud();
   }
+  if (engine.state.phase === 'gameover' && shownGameover) {
+    renderGameoverOverlay();
+  }
+  lastStatsRenderMs = 0;
   engine.refreshTutorialLanguage();
 }
 
 // ---- Map Picker ----
 function renderMapPicker(): void {
   const t = i18n.t();
-  mapPickerEl.innerHTML = '';
+  const frag = document.createDocumentFragment();
   for (const map of MAP_LIST) {
     const active = map.id === selectedMapId;
     const meta = t.maps[map.id];
-    const btn = document.createElement('button');
-    btn.className = `arena-card ${active ? 'active' : ''}`;
-    btn.innerHTML = `
-      <div class="arena-top">
-        <span class="arena-name">${meta.name}</span>
-        <span class="arena-biome">${meta.biome}</span>
-      </div>
-      <div class="arena-desc">${meta.tagline}</div>
-    `;
+    const btn = makeEl('button', `arena-card ${active ? 'active' : ''}`);
+    const top = makeEl('div', 'arena-top');
+    top.appendChild(makeEl('span', 'arena-name', meta.name));
+    top.appendChild(makeEl('span', 'arena-biome', meta.biome));
+    btn.appendChild(top);
+    btn.appendChild(makeEl('div', 'arena-desc', meta.tagline));
     btn.addEventListener('click', () => {
       selectedMapId = map.id;
       engine.setPreviewMap(map.id);
@@ -232,13 +289,16 @@ function renderMapPicker(): void {
       renderMapPicker();
       sound.playSelect();
     });
-    mapPickerEl.appendChild(btn);
+    frag.appendChild(btn);
   }
+  mapPickerEl.replaceChildren(frag);
 }
 
 diffPickerEl.querySelectorAll<HTMLButtonElement>('.diff-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    selectedDifficulty = btn.dataset.diff as Difficulty;
+    const d = btn.dataset.diff;
+    if (!isDifficulty(d)) return;
+    selectedDifficulty = d;
     diffPickerEl.querySelectorAll('.diff-btn').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     sound.playSelect();
@@ -249,57 +309,88 @@ diffPickerEl.querySelectorAll<HTMLButtonElement>('.diff-btn').forEach((btn) => {
 function buildControlHud(): void {
   const t = i18n.t();
   const units = engine.getPlayerUnits();
+  hideSkillTooltip();
 
-  // Bottom-Left Roster Strips
-  rosterListEl.innerHTML = '';
+  // Bottom-Left Roster Strips (DOM-safe)
+  const rosterFrag = document.createDocumentFragment();
   units.forEach((u, idx) => {
     const cls = t.classes[u.unitClass];
-    const item = document.createElement('div');
-    item.className = 'roster-item';
+    const item = makeEl('div', 'roster-item');
     item.dataset.unitId = u.id;
-    item.innerHTML = `
-      <img class="roster-avatar pixel-art" src="${portraitUrls.cyan[u.unitClass]}" alt="${cls.short}" />
-      <div class="roster-meta">
-        <div class="roster-top">
-          <span><span class="roster-key">[${idx + 1}]</span>${cls.short}</span>
-          <span class="roster-tag" data-role="tag">${cls.role}</span>
-        </div>
-        <div class="roster-bars">
-          <div class="hp-track"><div class="hp-fill" data-role="hp"></div></div>
-          <div class="shield-track"><div class="shield-fill" data-role="shield"></div></div>
-        </div>
-      </div>
-    `;
+
+    const img = makeEl('img', 'roster-avatar pixel-art');
+    img.src = portraitUrls.cyan[u.unitClass];
+    img.alt = cls.short;
+
+    const meta = makeEl('div', 'roster-meta');
+    const top = makeEl('div', 'roster-top');
+    const nameSpan = document.createElement('span');
+    nameSpan.appendChild(makeEl('span', 'roster-key', `[${idx + 1}]`));
+    nameSpan.appendChild(document.createTextNode(cls.short));
+    const tag = makeEl('span', 'roster-tag', cls.role);
+    tag.dataset.role = 'tag';
+    top.append(nameSpan, tag);
+
+    const bars = makeEl('div', 'roster-bars');
+    const hpTrack = makeEl('div', 'hp-track');
+    const hpFill = makeEl('div', 'hp-fill');
+    hpFill.dataset.role = 'hp';
+    hpTrack.appendChild(hpFill);
+
+    const shieldTrack = makeEl('div', 'shield-track');
+    const shieldFill = makeEl('div', 'shield-fill');
+    shieldFill.dataset.role = 'shield';
+    shieldTrack.appendChild(shieldFill);
+
+    bars.append(hpTrack, shieldTrack);
+    meta.append(top, bars);
+    item.append(img, meta);
+
     item.addEventListener('click', (e) => {
       engine.selectUnitBySlot(idx, e.shiftKey);
     });
-    rosterListEl.appendChild(item);
+    rosterFrag.appendChild(item);
   });
+  rosterListEl.replaceChildren(rosterFrag);
 
-  // Bottom-Center Active Skill Tiles with Cooldown Sweeps & Tooltips
-  skillSlotsEl.innerHTML = '';
+  // Bottom-Center Active Skill Tiles with Cooldown Sweeps & Floating Tooltips (DOM-safe)
+  const skillFrag = document.createDocumentFragment();
   units.forEach((u, idx) => {
     const cls = t.classes[u.unitClass];
-    const btn = document.createElement('button');
-    btn.className = 'skill-tile';
+    const tooltipText = `${cls.name} — ${cls.ability}: ${cls.desc}`;
+    const btn = makeEl('button', 'skill-tile');
     btn.dataset.slot = String(idx);
-    btn.dataset.tooltip = `${cls.name} — ${cls.ability}: ${cls.desc}`;
-    btn.innerHTML = `
-      <div class="skill-cd-sweep" data-role="sweep" style="height: 0%"></div>
-      <div class="skill-top-row">
-        <img class="skill-icon pixel-art" src="${skillIconUrls[u.unitClass]}" alt="" />
-        <span class="skill-key">${ABILITY_HOTKEYS[idx]}</span>
-      </div>
-      <div class="skill-bottom-row">
-        <span class="skill-name">${cls.ability}</span>
-        <span class="skill-cd-txt" data-role="cd">${t.ready}</span>
-      </div>
-    `;
+
+    const sweep = makeEl('div', 'skill-cd-sweep');
+    sweep.dataset.role = 'sweep';
+    sweep.style.height = '0%';
+
+    const topRow = makeEl('div', 'skill-top-row');
+    const icon = makeEl('img', 'skill-icon pixel-art');
+    icon.src = skillIconUrls[u.unitClass];
+    icon.alt = '';
+    const keyBadge = makeEl('span', 'skill-key', ABILITY_HOTKEYS[idx] ?? '');
+    topRow.append(icon, keyBadge);
+
+    const botRow = makeEl('div', 'skill-bottom-row');
+    const nameEl = makeEl('span', 'skill-name', cls.ability);
+    const cdEl = makeEl('span', 'skill-cd-txt', t.ready);
+    cdEl.dataset.role = 'cd';
+    botRow.append(nameEl, cdEl);
+
+    btn.append(sweep, topRow, botRow);
+
+    btn.addEventListener('mouseenter', () => showSkillTooltip(tooltipText));
+    btn.addEventListener('mouseleave', hideSkillTooltip);
+    btn.addEventListener('focus', () => showSkillTooltip(tooltipText));
+    btn.addEventListener('blur', hideSkillTooltip);
     btn.addEventListener('click', () => {
       engine.triggerSlotAbility(idx);
+      btn.blur();
     });
-    skillSlotsEl.appendChild(btn);
+    skillFrag.appendChild(btn);
   });
+  skillSlotsEl.replaceChildren(skillFrag);
 }
 
 function showInGameChrome(): void {
@@ -308,6 +399,8 @@ function showInGameChrome(): void {
   overlayGameover.classList.add('hidden');
   overlayStats.classList.add('hidden');
   helpPopover.classList.add('hidden');
+  btnHelp.classList.remove('active');
+  hideSkillTooltip();
   hudTop.classList.remove('hidden');
   hudRoster.classList.remove('hidden');
   hudCommandBar.classList.remove('hidden');
@@ -317,7 +410,9 @@ function showInGameChrome(): void {
 
 function startNewMatch(): void {
   shownGameover = false;
-  tabHeld = false;
+  lastTutPipKey = '';
+  lastStatsRenderMs = 0;
+  resetInputState();
   engine.startMatch(selectedMapId, selectedDifficulty);
   renderer.resetCamera();
   tutorialPanel.classList.add('hidden');
@@ -326,7 +421,9 @@ function startNewMatch(): void {
 
 function startBootCamp(): void {
   shownGameover = false;
-  tabHeld = false;
+  lastTutPipKey = '';
+  lastStatsRenderMs = 0;
+  resetInputState();
   engine.startTutorial();
   renderer.resetCamera();
   tutorialPanel.classList.remove('hidden');
@@ -335,7 +432,9 @@ function startBootCamp(): void {
 
 function returnToMenu(): void {
   shownGameover = false;
-  tabHeld = false;
+  lastTutPipKey = '';
+  lastStatsRenderMs = 0;
+  resetInputState();
   sound.stopMusic();
   sound.setIntensity(false);
   engine.state = engine.createFreshState(selectedMapId, selectedDifficulty, 'menu');
@@ -344,6 +443,8 @@ function returnToMenu(): void {
   hudRoster.classList.add('hidden');
   hudCommandBar.classList.add('hidden');
   helpPopover.classList.add('hidden');
+  btnHelp.classList.remove('active');
+  hideSkillTooltip();
   tutorialPanel.classList.add('hidden');
   eventBanner.classList.add('hidden');
   overlayStats.classList.add('hidden');
@@ -366,6 +467,7 @@ btnLangMenu.addEventListener('click', () => {
 btnLangHud.addEventListener('click', () => {
   i18n.toggle();
   sound.playSelect();
+  btnLangHud.blur();
 });
 i18n.onChange(applyTranslations);
 
@@ -373,22 +475,36 @@ btnHelp.addEventListener('click', () => {
   helpPopover.classList.toggle('hidden');
   btnHelp.classList.toggle('active', !helpPopover.classList.contains('hidden'));
   sound.playSelect();
+  btnHelp.blur();
 });
 btnHelpClose.addEventListener('click', () => {
   helpPopover.classList.add('hidden');
   btnHelp.classList.remove('active');
 });
 
-btnSelectAll.addEventListener('click', () => engine.selectAllPlayerUnits());
-btnOrderRaid.addEventListener('click', () => engine.commandSelectedRaidFlag());
-btnOrderDefend.addEventListener('click', () => engine.commandSelectedDefendBase());
-btnOrderHold.addEventListener('click', () => engine.commandSelectedHold());
+btnSelectAll.addEventListener('click', () => {
+  engine.selectAllPlayerUnits();
+  btnSelectAll.blur();
+});
+btnOrderRaid.addEventListener('click', () => {
+  engine.commandSelectedRaidFlag();
+  btnOrderRaid.blur();
+});
+btnOrderDefend.addEventListener('click', () => {
+  engine.commandSelectedDefendBase();
+  btnOrderDefend.blur();
+});
+btnOrderHold.addEventListener('click', () => {
+  engine.commandSelectedHold();
+  btnOrderHold.blur();
+});
 
 btnSfx.addEventListener('click', () => {
   const on = sound.toggleSfx();
   const t = i18n.t();
   btnSfx.textContent = on ? t.sfxOn : t.sfxOff;
   btnSfx.classList.toggle('active', on);
+  btnSfx.blur();
 });
 
 btnBgm.addEventListener('click', () => {
@@ -396,6 +512,7 @@ btnBgm.addEventListener('click', () => {
   const t = i18n.t();
   btnBgm.textContent = on ? t.bgmOn : t.bgmOff;
   btnBgm.classList.toggle('active', on);
+  btnBgm.blur();
 });
 
 // ---- RTS Mouse & Box Selection ----
@@ -405,6 +522,16 @@ let dragStartY = 0;
 let middlePanning = false;
 let lastPanX = 0;
 let lastPanY = 0;
+const keysDown = new Set<string>();
+
+function resetInputState(): void {
+  keysDown.clear();
+  tabHeld = false;
+  dragSelecting = false;
+  middlePanning = false;
+  selBox.style.display = 'none';
+  hideSkillTooltip();
+}
 
 function isLivePlay(): boolean {
   return engine.state.phase === 'playing' || engine.state.phase === 'tutorial';
@@ -417,6 +544,7 @@ viewport.addEventListener('mousedown', (e) => {
   sound.unlock();
 
   if (e.button === 1) {
+    e.preventDefault();
     middlePanning = true;
     lastPanX = e.clientX;
     lastPanY = e.clientY;
@@ -489,7 +617,7 @@ window.addEventListener('mouseup', (e) => {
         e.clientY
       );
       if (ids.size > 0) {
-        engine.selectUnitsByIds(ids);
+        engine.selectUnitsByIds(ids, e.shiftKey);
       }
     } else {
       const picked = renderer.pickUnitAtScreen(engine.state, e.clientX, e.clientY, 'cyan');
@@ -511,19 +639,34 @@ viewport.addEventListener(
 );
 
 // ---- Keyboard Controls (Q = Select All, Hold TAB = Stats, H = Hold, < / > = Orbit, R = Reset; E Angle Removed!) ----
-const keysDown = new Set<string>();
-
 window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key.toLowerCase();
+
+  if (k === 'escape' && !helpPopover.classList.contains('hidden')) {
+    helpPopover.classList.add('hidden');
+    btnHelp.classList.remove('active');
+    return;
+  }
+
   keysDown.add(k);
 
   if (!isLivePlay()) return;
 
   if (k === 'tab') {
     e.preventDefault();
-    tabHeld = true;
+    if (!tabHeld) {
+      tabHeld = true;
+      lastStatsRenderMs = 0;
+    }
     return;
   }
+
+  if (k === ' ') {
+    e.preventDefault();
+  }
+
+  if (e.repeat) return;
 
   if (k === '1') engine.selectUnitBySlot(0, e.shiftKey);
   else if (k === '2') engine.selectUnitBySlot(1, e.shiftKey);
@@ -531,7 +674,6 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'q') {
     engine.selectAllPlayerUnits();
   } else if (k === ' ' || k === 'f') {
-    e.preventDefault();
     engine.triggerSelectedAbilities();
   } else if (k === 'z') {
     engine.triggerSlotAbility(0);
@@ -554,12 +696,12 @@ window.addEventListener('keyup', (e) => {
   }
 });
 
-window.addEventListener('blur', () => {
-  keysDown.clear();
-  tabHeld = false;
+window.addEventListener('blur', resetInputState);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) resetInputState();
 });
 
-// ---- Round Statistics Renderer ----
+// ---- Round Statistics Renderer (DOM-Safe) ----
 function renderStatsTable(tbody: HTMLElement, timelineEl: HTMLElement): void {
   const st = engine.state;
   const t = i18n.t();
@@ -579,67 +721,82 @@ function renderStatsTable(tbody: HTMLElement, timelineEl: HTMLElement): void {
     }
   }
 
-  const buildTeamRows = (team: Team): string => {
+  const tbodyFrag = document.createDocumentFragment();
+  const appendTeamRows = (team: Team): void => {
     const list = st.units.filter((u) => u.team === team);
     const sum = { cap: 0, ret: 0, ko: 0, d: 0, dmg: 0, blk: 0, skl: 0 };
-    const rows = list
-      .map((u) => {
-        sum.cap += u.stats.captures;
-        sum.ret += u.stats.flagReturns;
-        sum.ko += u.stats.kills;
-        sum.d += u.stats.deaths;
-        sum.dmg += u.stats.damageDealt;
-        sum.blk += u.stats.damageBlocked;
-        sum.skl += u.stats.abilitiesUsed;
-        const mvp = u.id === mvpId ? '<span class="mvp-tag">MVP</span>' : '';
-        return `
-          <tr class="row-${team}">
-            <td>
-              <div class="op-cell">
-                <img class="pixel-art" src="${portraitUrls[team][u.unitClass]}" alt="" />
-                <span><b>${t.classes[u.unitClass].name}</b>${mvp}</span>
-              </div>
-            </td>
-            <td><b>${u.stats.captures}</b></td>
-            <td>${u.stats.flagReturns}</td>
-            <td>${u.stats.kills}</td>
-            <td>${u.stats.deaths}</td>
-            <td>${u.stats.damageDealt}</td>
-            <td>${u.stats.damageBlocked}</td>
-            <td>${u.stats.abilitiesUsed}</td>
-          </tr>`;
-      })
-      .join('');
 
-    const totalRow = `
-      <tr class="row-total row-${team}">
-        <td>${team === 'cyan' ? t.cyanTotal : t.orangeTotal}</td>
-        <td>${sum.cap}</td>
-        <td>${sum.ret}</td>
-        <td>${sum.ko}</td>
-        <td>${sum.d}</td>
-        <td>${sum.dmg}</td>
-        <td>${sum.blk}</td>
-        <td>${sum.skl}</td>
-      </tr>`;
+    for (const u of list) {
+      sum.cap += u.stats.captures;
+      sum.ret += u.stats.flagReturns;
+      sum.ko += u.stats.kills;
+      sum.d += u.stats.deaths;
+      sum.dmg += u.stats.damageDealt;
+      sum.blk += u.stats.damageBlocked;
+      sum.skl += u.stats.abilitiesUsed;
 
-    return rows + totalRow;
+      const tr = makeEl('tr', `row-${team}`);
+
+      const opTd = document.createElement('td');
+      const opCell = makeEl('div', 'op-cell');
+      const avatar = makeEl('img', 'pixel-art');
+      avatar.src = portraitUrls[team][u.unitClass];
+      avatar.alt = '';
+      const nameWrap = document.createElement('span');
+      nameWrap.appendChild(makeEl('b', undefined, t.classes[u.unitClass].name));
+      if (u.id === mvpId) {
+        nameWrap.appendChild(makeEl('span', 'mvp-tag', 'MVP'));
+      }
+      opCell.append(avatar, nameWrap);
+      opTd.appendChild(opCell);
+      tr.appendChild(opTd);
+
+      const capTd = document.createElement('td');
+      capTd.appendChild(makeEl('b', undefined, String(u.stats.captures)));
+      tr.appendChild(capTd);
+      tr.appendChild(makeEl('td', undefined, String(u.stats.flagReturns)));
+      tr.appendChild(makeEl('td', undefined, String(u.stats.kills)));
+      tr.appendChild(makeEl('td', undefined, String(u.stats.deaths)));
+      tr.appendChild(makeEl('td', undefined, String(u.stats.damageDealt)));
+      tr.appendChild(makeEl('td', undefined, String(u.stats.damageBlocked)));
+      tr.appendChild(makeEl('td', undefined, String(u.stats.abilitiesUsed)));
+
+      tbodyFrag.appendChild(tr);
+    }
+
+    const totalTr = makeEl('tr', `row-total row-${team}`);
+    totalTr.appendChild(makeEl('td', undefined, team === 'cyan' ? t.cyanTotal : t.orangeTotal));
+    totalTr.appendChild(makeEl('td', undefined, String(sum.cap)));
+    totalTr.appendChild(makeEl('td', undefined, String(sum.ret)));
+    totalTr.appendChild(makeEl('td', undefined, String(sum.ko)));
+    totalTr.appendChild(makeEl('td', undefined, String(sum.d)));
+    totalTr.appendChild(makeEl('td', undefined, String(sum.dmg)));
+    totalTr.appendChild(makeEl('td', undefined, String(sum.blk)));
+    totalTr.appendChild(makeEl('td', undefined, String(sum.skl)));
+    tbodyFrag.appendChild(totalTr);
   };
 
-  tbody.innerHTML = buildTeamRows('cyan') + buildTeamRows('orange');
+  appendTeamRows('cyan');
+  appendTeamRows('orange');
+  tbody.replaceChildren(tbodyFrag);
 
+  const prevScroll = timelineEl.scrollTop;
+  const tlFrag = document.createDocumentFragment();
   if (st.timeline.length === 0) {
-    timelineEl.innerHTML = `<div class="tl-item"><span class="tl-time">--:--</span>${t.noFlagEvents}</div>`;
+    const empty = makeEl('div', 'tl-item');
+    empty.appendChild(makeEl('span', 'tl-time', '--:--'));
+    empty.appendChild(document.createTextNode(t.noFlagEvents));
+    tlFrag.appendChild(empty);
   } else {
-    timelineEl.innerHTML = st.timeline
-      .map(
-        (ev) => `
-        <div class="tl-item ${ev.team}">
-          <span class="tl-time">${ev.timeLabel}</span>${ev.text}
-        </div>`
-      )
-      .join('');
+    for (const ev of st.timeline) {
+      const item = makeEl('div', `tl-item ${ev.team}`);
+      item.appendChild(makeEl('span', 'tl-time', ev.timeLabel));
+      item.appendChild(document.createTextNode(ev.text));
+      tlFrag.appendChild(item);
+    }
   }
+  timelineEl.replaceChildren(tlFrag);
+  timelineEl.scrollTop = prevScroll;
 }
 
 // ---- Floating Combat Popups ----
@@ -659,6 +816,11 @@ function syncPopups(): void {
       popupDomMap.set(pop.id, el);
     }
     const sc = renderer.projectToScreen(pop.x, pop.y, pop.z);
+    if (!sc.visible) {
+      el.style.display = 'none';
+      continue;
+    }
+    el.style.display = '';
     const alpha = Math.min(1, (pop.life / pop.maxLife) * 1.6);
     el.style.left = `${sc.x}px`;
     el.style.top = `${sc.y}px`;
@@ -680,7 +842,7 @@ function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-function updateHud(): void {
+function updateHud(nowMs: number): void {
   const st = engine.state;
   if (st.phase === 'menu') return;
   const t = i18n.t();
@@ -741,12 +903,22 @@ function updateHud(): void {
 
     const isTalking = tut.revealedChars < tut.fullText.length;
     cmdrWave.classList.toggle('talking', isTalking);
-    cmdrAvatar.src = isTalking && Math.floor(st.elapsed * 10) % 2 === 0 ? cmdrTalkUrl : cmdrIdleUrl;
+    const showTalkFrame = isTalking && Math.floor(st.elapsed * 10) % 2 === 0;
+    if (showTalkFrame !== lastCmdrAvatarTalk) {
+      lastCmdrAvatarTalk = showTalkFrame;
+      cmdrAvatar.src = showTalkFrame ? cmdrTalkUrl : cmdrIdleUrl;
+    }
 
-    tutPips.innerHTML = Array.from({ length: tut.totalSteps }, (_, i) => {
-      const cls = i < tut.stepIndex ? 'done' : i === tut.stepIndex ? 'active' : '';
-      return `<span class="tut-pip ${cls}"></span>`;
-    }).join('');
+    const pipKey = `${tut.stepIndex}/${tut.totalSteps}`;
+    if (pipKey !== lastTutPipKey) {
+      lastTutPipKey = pipKey;
+      const pipFrag = document.createDocumentFragment();
+      for (let i = 0; i < tut.totalSteps; i++) {
+        const cls = i < tut.stepIndex ? 'done' : i === tut.stepIndex ? 'active' : '';
+        pipFrag.appendChild(makeEl('span', cls ? `tut-pip ${cls}` : 'tut-pip'));
+      }
+      tutPips.replaceChildren(pipFrag);
+    }
 
     btnTutDeploy.classList.toggle('hidden', !tut.completed);
     btnTutSkip.textContent = tut.completed ? t.mainMenu : t.skipBootCamp;
@@ -758,7 +930,10 @@ function updateHud(): void {
     statsMapBadge.textContent = t.maps[st.map.id].name;
     statsClockBadge.textContent =
       st.phase === 'tutorial' ? t.bootCampBadge : st.suddenDeath ? t.suddenDeath : formatTime(st.timeRemaining);
-    renderStatsTable(statsTbody, statsTimeline);
+    if (nowMs - lastStatsRenderMs >= 200) {
+      lastStatsRenderMs = nowMs;
+      renderStatsTable(statsTbody, statsTimeline);
+    }
   } else {
     overlayStats.classList.add('hidden');
   }
@@ -780,13 +955,13 @@ function updateHud(): void {
       const tag = item.querySelector<HTMLElement>('[data-role="tag"]')!;
 
       if (!u.alive) {
-        hpBar.style.width = `${Math.max(0, 100 - (u.respawnTimer / 5) * 100)}%`;
+        hpBar.style.width = `${Math.max(0, 100 - (u.respawnTimer / UNIT_RESPAWN_TIME) * 100)}%`;
         shBar.style.width = '0%';
         tag.textContent = t.koSec(u.respawnTimer.toFixed(1));
         tag.className = 'roster-tag';
       } else {
         hpBar.style.width = `${Math.max(0, (u.hp / u.maxHp) * 100)}%`;
-        shBar.style.width = `${Math.min(100, (u.shield / 85) * 100)}%`;
+        shBar.style.width = `${Math.min(100, (u.shield / HEAVY_SHIELD_MAX) * 100)}%`;
         if (u.carryingFlag) {
           tag.textContent = t.carrier;
           tag.className = 'roster-tag flag';
@@ -820,20 +995,22 @@ function updateHud(): void {
         tile.disabled = !ready;
         const pct = Math.max(0, Math.min(100, (u.abilityCooldown / u.abilityMaxCooldown) * 100));
         sweep.style.height = `${pct}%`;
-        cdEl.textContent = ready ? t.ready : `${u.abilityCooldown.toFixed(1)}s`;
+        if (u.abilityCooldown > 0) {
+          cdEl.textContent = `${u.abilityCooldown.toFixed(1)}s`;
+        } else if (u.stunTimer > 0) {
+          cdEl.textContent = t.stunned;
+        } else {
+          cdEl.textContent = t.ready;
+        }
       }
     }
   });
 
   if (st.phase === 'gameover' && !shownGameover) {
     shownGameover = true;
-    tabHeld = false;
+    resetInputState();
     overlayStats.classList.add('hidden');
-    const won = st.winner === 'cyan';
-    resultTitleEl.textContent = won ? t.victory : t.defeat;
-    resultTitleEl.className = `result-title ${won ? 'win' : 'lose'}`;
-    resultScoreEl.textContent = `${t.cyanSquad} ${st.scores.cyan} — ${st.scores.orange} ${t.orangeCorp}`;
-    renderStatsTable(gameoverTbody, gameoverTimeline);
+    renderGameoverOverlay();
     overlayGameover.classList.remove('hidden');
   }
 }
@@ -851,7 +1028,7 @@ window.addEventListener('resize', handleResize);
 handleResize();
 
 function loop(now: number): void {
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  const dt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
   lastTime = now;
 
   if (isLivePlay()) {
@@ -871,9 +1048,9 @@ function loop(now: number): void {
   }
 
   engine.update(dt);
-  renderer.syncAndRender(engine.state);
+  renderer.syncAndRender(engine.state, dt);
   syncPopups();
-  updateHud();
+  updateHud(now);
 
   requestAnimationFrame(loop);
 }

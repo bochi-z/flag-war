@@ -251,6 +251,58 @@ export function isWalkable(map: MapDef, x: number, z: number): boolean {
   return cell !== null && cell.walkable;
 }
 
+/**
+ * Verifies that moving from (fromX, fromZ) to (toX, toZ) lands on a walkable cell
+ * without stepping across an elevation cliff (> 0.65 elevation delta).
+ */
+export function canStepBetween(
+  map: MapDef,
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number
+): boolean {
+  const nextCell = getCell(map, Math.floor(toX), Math.floor(toZ));
+  if (!nextCell || !nextCell.walkable) return false;
+  const curCell = getCell(map, Math.floor(fromX), Math.floor(fromZ));
+  if (!curCell || !curCell.walkable) return true;
+  return Math.abs(nextCell.elevation - curCell.elevation) <= 0.65;
+}
+
+export interface RampAxisInfo {
+  axis: 'x' | 'z' | 'none';
+  startElev: number;
+  endElev: number;
+}
+
+/**
+ * Determines the primary slope axis of a ramp cell by comparing valid X vs Z
+ * neighbor elevation gradients and picking the steeper axis.
+ */
+export function getRampAxis(map: MapDef, gx: number, gz: number): RampAxisInfo {
+  const cell = getCell(map, gx, gz);
+  if (!cell || cell.kind !== 'ramp') {
+    return { axis: 'none', startElev: cell?.elevation ?? 0, endElev: cell?.elevation ?? 0 };
+  }
+  const left = getCell(map, gx - 1, gz)?.elevation ?? -1;
+  const right = getCell(map, gx + 1, gz)?.elevation ?? -1;
+  const up = getCell(map, gx, gz - 1)?.elevation ?? -1;
+  const down = getCell(map, gx, gz + 1)?.elevation ?? -1;
+
+  const dxValid = left >= 0 && right >= 0;
+  const dzValid = up >= 0 && down >= 0;
+  const dxDiff = dxValid ? Math.abs(right - left) : 0;
+  const dzDiff = dzValid ? Math.abs(down - up) : 0;
+
+  if (dxDiff > 0.4 && dxDiff >= dzDiff) {
+    return { axis: 'x', startElev: left, endElev: right };
+  }
+  if (dzDiff > 0.4) {
+    return { axis: 'z', startElev: up, endElev: down };
+  }
+  return { axis: 'none', startElev: cell.elevation, endElev: cell.elevation };
+}
+
 export function getSurfaceHeight(map: MapDef, x: number, z: number): number {
   const gx = Math.max(0, Math.min(map.width - 1, Math.floor(x)));
   const gz = Math.max(0, Math.min(map.height - 1, Math.floor(z)));
@@ -260,18 +312,15 @@ export function getSurfaceHeight(map: MapDef, x: number, z: number): number {
   if (cell.kind !== 'ramp') {
     return Math.max(0, cell.elevation) * baseScale;
   }
-  const fx = x - gx;
-  const fz = z - gz;
-  const left = getCell(map, gx - 1, gz)?.elevation ?? cell.elevation;
-  const right = getCell(map, gx + 1, gz)?.elevation ?? cell.elevation;
-  const up = getCell(map, gx, gz - 1)?.elevation ?? cell.elevation;
-  const down = getCell(map, gx, gz + 1)?.elevation ?? cell.elevation;
+  const fx = Math.max(0, Math.min(1, x - gx));
+  const fz = Math.max(0, Math.min(1, z - gz));
+  const ramp = getRampAxis(map, gx, gz);
 
   let h = cell.elevation;
-  if (Math.abs(right - left) > 0.4 && left >= 0 && right >= 0) {
-    h = left + (right - left) * fx;
-  } else if (Math.abs(down - up) > 0.4 && up >= 0 && down >= 0) {
-    h = up + (down - up) * fz;
+  if (ramp.axis === 'x') {
+    h = ramp.startElev + (ramp.endElev - ramp.startElev) * fx;
+  } else if (ramp.axis === 'z') {
+    h = ramp.startElev + (ramp.endElev - ramp.startElev) * fz;
   }
   return Math.max(0, h) * baseScale;
 }
@@ -285,7 +334,7 @@ export function findNearestWalkable(map: MapDef, x: number, z: number): Vec2 {
       z: Math.max(0.4, Math.min(map.height - 0.4, z)),
     };
   }
-  for (let r = 1; r <= 6; r++) {
+  for (let r = 1; r <= 12; r++) {
     let best: Vec2 | null = null;
     let bestDist = Infinity;
     for (let dz = -r; dz <= r; dz++) {
@@ -319,7 +368,7 @@ export function checkLineOfSight(
   const dx = x2 - x1;
   const dz = z2 - z1;
   const dist = Math.hypot(dx, dz);
-  const steps = Math.max(2, Math.ceil(dist * 3.5));
+  const steps = Math.max(2, Math.ceil(dist * 4));
   let hasCover = false;
 
   for (let i = 1; i < steps; i++) {
@@ -335,9 +384,10 @@ export function checkLineOfSight(
 }
 
 export function findPath(map: MapDef, startX: number, startZ: number, goalX: number, goalZ: number): Vec2[] {
+  const startSafe = isWalkable(map, startX, startZ) ? { x: startX, z: startZ } : findNearestWalkable(map, startX, startZ);
   const target = findNearestWalkable(map, goalX, goalZ);
-  const sx = Math.max(0, Math.min(map.width - 1, Math.floor(startX)));
-  const sz = Math.max(0, Math.min(map.height - 1, Math.floor(startZ)));
+  const sx = Math.max(0, Math.min(map.width - 1, Math.floor(startSafe.x)));
+  const sz = Math.max(0, Math.min(map.height - 1, Math.floor(startSafe.z)));
   const gx = Math.max(0, Math.min(map.width - 1, Math.floor(target.x)));
   const gz = Math.max(0, Math.min(map.height - 1, Math.floor(target.z)));
 
@@ -358,7 +408,11 @@ export function findPath(map: MapDef, startX: number, startZ: number, goalX: num
   const inOpen = new Uint8Array(total);
 
   gScore[startIdx] = 0;
-  fScore[startIdx] = Math.hypot(gx - sx, gz - sz);
+  const startH = Math.hypot(gx - sx, gz - sz);
+  fScore[startIdx] = startH;
+
+  let bestFallbackIdx = startIdx;
+  let bestFallbackH = startH;
 
   const open: number[] = [startIdx];
   inOpen[startIdx] = 1;
@@ -374,6 +428,22 @@ export function findPath(map: MapDef, startX: number, startZ: number, goalX: num
     [-1, -1, 1.414],
   ];
 
+  const reconstruct = (endIdx: number, snapExactTarget: boolean): Vec2[] => {
+    const raw: Vec2[] = [];
+    let cur = endIdx;
+    while (cur !== -1 && cur !== startIdx) {
+      const cx = cur % W;
+      const cz = Math.floor(cur / W);
+      raw.push({ x: cx + 0.5, z: cz + 0.5 });
+      cur = cameFrom[cur];
+    }
+    raw.reverse();
+    if (snapExactTarget && raw.length > 0) {
+      raw[raw.length - 1] = { x: target.x, z: target.z };
+    }
+    return raw;
+  };
+
   while (open.length > 0) {
     let bestPos = 0;
     let current = open[0];
@@ -388,19 +458,7 @@ export function findPath(map: MapDef, startX: number, startZ: number, goalX: num
     }
 
     if (current === goalIdx) {
-      const raw: Vec2[] = [];
-      let cur = goalIdx;
-      while (cur !== -1 && cur !== startIdx) {
-        const cx = cur % W;
-        const cz = Math.floor(cur / W);
-        raw.push({ x: cx + 0.5, z: cz + 0.5 });
-        cur = cameFrom[cur];
-      }
-      raw.reverse();
-      if (raw.length > 0) {
-        raw[raw.length - 1] = { x: target.x, z: target.z };
-      }
-      return raw;
+      return reconstruct(goalIdx, true);
     }
 
     open[bestPos] = open[open.length - 1];
@@ -410,6 +468,11 @@ export function findPath(map: MapDef, startX: number, startZ: number, goalX: num
 
     const cx = current % W;
     const cz = Math.floor(current / W);
+    const curH = Math.hypot(gx - cx, gz - cz);
+    if (curH < bestFallbackH) {
+      bestFallbackH = curH;
+      bestFallbackIdx = current;
+    }
     const curCell = map.cells[cz][cx];
 
     for (const [dx, dz, cost] of dirs) {
@@ -448,7 +511,7 @@ export function findPath(map: MapDef, startX: number, startZ: number, goalX: num
     }
   }
 
-  return [{ x: target.x, z: target.z }];
+  return bestFallbackIdx === startIdx ? [] : reconstruct(bestFallbackIdx, false);
 }
 
 export function getTileColorHex(kind: TileKind): number {

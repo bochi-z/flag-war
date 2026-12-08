@@ -80,22 +80,26 @@ export class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    const now = ctx.currentTime + delay;
+    const safeDur = Math.max(0.01, duration);
+    const safeStart = Math.max(20, freqStart);
+    const safeEnd = Math.max(20, freqEnd);
+    const safeVol = Math.max(0.001, volume);
+    const now = ctx.currentTime + Math.max(0, delay);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freqStart, now);
-    if (freqEnd !== freqStart) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
+    osc.frequency.setValueAtTime(safeStart, now);
+    if (safeEnd !== safeStart) {
+      osc.frequency.exponentialRampToValueAtTime(safeEnd, now + safeDur);
     }
 
-    gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+    gain.gain.setValueAtTime(safeVol, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + safeDur);
 
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + duration + 0.015);
+    osc.stop(now + safeDur + 0.015);
   }
 
   private noise(
@@ -110,26 +114,30 @@ export class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.noiseBuffer) return;
 
-    const now = ctx.currentTime + delay;
+    const safeDur = Math.max(0.01, duration);
+    const safeStart = Math.max(60, freqStart);
+    const safeEnd = Math.max(60, freqEnd);
+    const safeVol = Math.max(0.001, volume);
+    const now = ctx.currentTime + Math.max(0, delay);
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
     const filter = ctx.createBiquadFilter();
     filter.type = filterType;
-    filter.frequency.setValueAtTime(freqStart, now);
-    if (freqEnd !== freqStart) {
-      filter.frequency.exponentialRampToValueAtTime(Math.max(60, freqEnd), now + duration);
+    filter.frequency.setValueAtTime(safeStart, now);
+    if (safeEnd !== safeStart) {
+      filter.frequency.exponentialRampToValueAtTime(safeEnd, now + safeDur);
     }
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+    gain.gain.setValueAtTime(safeVol, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + safeDur);
 
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
     src.start(now);
-    src.stop(now + duration + 0.015);
+    src.stop(now + safeDur + 0.015);
   }
 
   public playOrder(isAttack = false): void {
@@ -258,6 +266,7 @@ export class SoundEngine {
     const stepMs = 128;
     this.musicTimer = window.setInterval(() => {
       if (!this.musicEnabled || !this.ctx || this.ctx.state !== 'running') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       const now = this.ctx.currentTime;
       const s = this.step;
 
@@ -276,9 +285,10 @@ export class SoundEngine {
         osc.stop(now + 0.11);
       }
 
-      // Snare / Hi-hat noise percussion
-      if (this.noiseBuffer && (s % 4 === 2 || (this.urgentMode && s % 2 === 1))) {
-        const isSnare = s % 8 === 4;
+      // Snare (beats 4, 12) / Hi-hat noise percussion
+      const isSnare = s % 8 === 4;
+      const isHat = s % 4 === 2 || (this.urgentMode && s % 2 === 1);
+      if (this.noiseBuffer && (isSnare || isHat)) {
         const src = this.ctx.createBufferSource();
         src.buffer = this.noiseBuffer;
         const flt = this.ctx.createBiquadFilter();
@@ -352,5 +362,6 @@ export class SoundEngine {
       window.clearInterval(this.musicTimer);
       this.musicTimer = null;
     }
+    this.step = 0;
   }
 }
