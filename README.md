@@ -32,14 +32,20 @@ src/
 ├── main.ts             # Entry point, RTS input, HUD, Hold-TAB stats & popups
 ├── style.css           # Tactical Cyber-Command UI styling
 └── game/
-    ├── types.ts        # Core types, stats, popups, markers & tutorial state
+    ├── types.ts        # Core types, constants, stats, popups & tutorial state
+    ├── i18n.ts         # Bilingual EN / 简体中文 dictionary & persistence
     ├── maps.ts         # 3 competitive arenas + Boot Camp deck & A* pathing
     ├── sprites.ts      # Procedural pixel sprites, portraits & 3D tile textures
     ├── audio.ts        # Layered noise/synth SFX, radio blips & adaptive BGM
     ├── tutorial.ts     # 6-step Commander VEX interactive Boot Camp director
-    ├── ai.ts           # Adaptive enemy commander AI (Recruit / Veteran / Apex)
+    ├── ai.ts           # Enemy commander AI with difficulty-based response timing
     ├── engine.ts       # Real-time CTF simulation, combat, stats & abilities
     └── renderer.ts     # HD-2D Three.js renderer, landmarks, beacons & VFX
+tests/
+├── ts-loader.mjs       # Node 22 native TS resolver & headless stubs
+├── ai.test.ts          # AI difficulty response-time & event-reaction tests
+└── core.test.ts        # Maps, elevation physics, abilities & simulation tests
+HANDOFF.md              # Project architecture, conventions & handoff notes
 ```
 
 ## Development
@@ -47,5 +53,6 @@ src/
 ```bash
 npm install
 npm run dev
+npm test
 npm run build
 ```
