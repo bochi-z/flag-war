@@ -811,11 +811,10 @@ body,
   color: var(--gold);
 }
 
-/* Custom floating tooltip on skill hover */
-.skill-tile::after {
-  content: attr(data-tooltip);
+/* Custom floating tooltip on skill hover (rendered outside clipped command bar) */
+.skill-tooltip {
   position: fixed;
-  bottom: 102px;
+  bottom: 112px;
   left: 50%;
   transform: translateX(-50%);
   background: rgba(4, 9, 18, 0.96);
@@ -824,16 +823,11 @@ body,
   padding: 7px 12px;
   font-size: 11px;
   line-height: 1.4;
-  max-width: 380px;
+  max-width: min(400px, calc(100vw - 32px));
   white-space: normal;
   pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.12s;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
   z-index: 60;
-}
-
-.skill-tile:hover::after {
-  opacity: 1;
 }
 
 .quick-order-btns {

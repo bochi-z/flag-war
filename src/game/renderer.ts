@@ -1,7 +1,16 @@
 import * as THREE from 'three';
-import { CLASS_SPECS, FLAG_DROP_RETURN_TIME, MapDef, MatchState, Team, UnitState } from './types';
-import { SpriteBank, createSpriteBank } from './sprites';
-import { getCell, getSurfaceHeight } from './maps';
+import {
+  CLASS_SPECS,
+  FLAG_DROP_RETURN_TIME,
+  HEAVY_SHIELD_MAX,
+  MAX_PARTICLES,
+  type MapDef,
+  type MatchState,
+  type Team,
+  type UnitState,
+} from './types';
+import { type SpriteBank, createSpriteBank } from './sprites';
+import { getRampAxis, getSurfaceHeight } from './maps';
 
 interface PathVisual {
   group: THREE.Group;
@@ -47,6 +56,7 @@ export class ArenaRenderer {
   private unitGroup = new THREE.Group();
   private fxGroup = new THREE.Group();
   private currentMapId: string | null = null;
+  private walkableMeshes: THREE.Object3D[] = [];
 
   private unitVisuals = new Map<string, UnitVisual>();
   private flagVisuals: Record<Team, FlagVisual>;
@@ -70,7 +80,7 @@ export class ArenaRenderer {
 
   private particlePoints: THREE.Points;
   private particleGeom: THREE.BufferGeometry;
-  private readonly maxParticles = 320;
+  private readonly maxParticles = MAX_PARTICLES;
 
   private motePoints: THREE.Points;
   private moteGeom: THREE.BufferGeometry;
@@ -84,6 +94,7 @@ export class ArenaRenderer {
   private camYaw = 0;
   private camPitch = 0.86;
   private camDist = 25.5;
+  private baseDist = 25.5;
   private readonly defaultTarget = new THREE.Vector3(13, 0.3, 8.2);
   private readonly defaultDist = 25.5;
 
@@ -421,10 +432,37 @@ export class ArenaRenderer {
     return { group, sprite, spriteMat, beacon, dropRing, light };
   }
 
+  private disposeObject3D(root: THREE.Object3D): void {
+    const disposedGeoms = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
+        if (obj.geometry && obj.geometry !== this.pathDashGeom && !disposedGeoms.has(obj.geometry)) {
+          disposedGeoms.add(obj.geometry);
+          obj.geometry.dispose();
+        }
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && !disposedMats.has(m)) {
+            disposedMats.add(m);
+            m.dispose();
+          }
+        }
+      } else if (obj instanceof THREE.Sprite) {
+        if (obj.material && !disposedMats.has(obj.material)) {
+          disposedMats.add(obj.material);
+          obj.material.dispose();
+        }
+      }
+    });
+  }
+
   private buildMapGeometry(map: MapDef): void {
+    this.disposeObject3D(this.mapGroup);
     while (this.mapGroup.children.length > 0) {
       this.mapGroup.remove(this.mapGroup.children[0]);
     }
+    this.walkableMeshes = [];
     this.baseRings = [];
     this.animatedSpinners = [];
     this.animatedBobbers = [];
@@ -513,15 +551,11 @@ export class ArenaRenderer {
           slab.position.set(cx, topY - 0.09, cz);
           slab.receiveShadow = true;
           this.mapGroup.add(slab);
+          this.walkableMeshes.push(slab);
           continue;
         }
 
         if (cell.kind === 'ramp') {
-          const left = getCell(map, x - 1, z)?.elevation ?? cell.elevation;
-          const right = getCell(map, x + 1, z)?.elevation ?? cell.elevation;
-          const up = getCell(map, x, z - 1)?.elevation ?? cell.elevation;
-          const down = getCell(map, x, z + 1)?.elevation ?? cell.elevation;
-
           const baseElev = Math.floor(cell.elevation) * elevStep;
           const subBlockH = baseElev + 0.85;
           const sub = new THREE.Mesh(new THREE.BoxGeometry(1, subBlockH, 1), deckMat);
@@ -529,18 +563,23 @@ export class ArenaRenderer {
           sub.receiveShadow = true;
           this.mapGroup.add(sub);
 
-          const rampSlab = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.16, 1.0), rampMat);
+          const rampInfo = getRampAxis(map, x, z);
           const slopeAngle = Math.atan(elevStep / 1.0);
+          const rampGeom =
+            rampInfo.axis === 'z'
+              ? new THREE.BoxGeometry(1.0, 0.16, 1.08)
+              : new THREE.BoxGeometry(1.08, 0.16, 1.0);
+          const rampSlab = new THREE.Mesh(rampGeom, rampMat);
           rampSlab.position.set(cx, cell.elevation * elevStep - 0.06, cz);
-          if (Math.abs(right - left) > 0.4 && left >= 0 && right >= 0) {
-            rampSlab.rotation.z = right > left ? slopeAngle : -slopeAngle;
-          } else if (Math.abs(down - up) > 0.4 && up >= 0 && down >= 0) {
-            rampSlab.rotation.x = down > up ? -slopeAngle : slopeAngle;
-            rampSlab.geometry = new THREE.BoxGeometry(1.0, 0.16, 1.08);
+          if (rampInfo.axis === 'x') {
+            rampSlab.rotation.z = rampInfo.endElev > rampInfo.startElev ? slopeAngle : -slopeAngle;
+          } else if (rampInfo.axis === 'z') {
+            rampSlab.rotation.x = rampInfo.endElev > rampInfo.startElev ? -slopeAngle : slopeAngle;
           }
           rampSlab.receiveShadow = true;
           rampSlab.castShadow = true;
           this.mapGroup.add(rampSlab);
+          this.walkableMeshes.push(rampSlab);
           continue;
         }
 
@@ -555,6 +594,9 @@ export class ArenaRenderer {
         floorMesh.receiveShadow = true;
         floorMesh.castShadow = cell.elevation >= 1;
         this.mapGroup.add(floorMesh);
+        if (cell.walkable) {
+          this.walkableMeshes.push(floorMesh);
+        }
 
         if (cell.kind === 'wall') {
           const wallMesh = new THREE.Mesh(new THREE.BoxGeometry(0.92, 1.5, 0.92), wallMat);
@@ -871,15 +913,16 @@ export class ArenaRenderer {
     return vis;
   }
 
-  public syncAndRender(state: MatchState): void {
+  public syncAndRender(state: MatchState, dt = 0.016): void {
     if (this.currentMapId !== state.map.id) {
       this.buildMapGeometry(state.map);
     }
 
     const t = state.elapsed;
+    const stepDt = Math.max(0, Math.min(0.05, dt));
 
     for (const s of this.animatedSpinners) {
-      s.mesh.rotation[s.axis] += s.speed * 0.016;
+      s.mesh.rotation[s.axis] += s.speed * stepDt;
     }
     for (const b of this.animatedBobbers) {
       b.mesh.position.y = b.baseY + Math.sin(t * b.speed + b.phase) * b.amp;
@@ -914,7 +957,7 @@ export class ArenaRenderer {
     const moteAttr = this.moteGeom.getAttribute('position') as THREE.BufferAttribute;
     for (let i = 0; i < this.moteData.length; i++) {
       const m = this.moteData[i];
-      m.y += m.speed * 0.016;
+      m.y += m.speed * stepDt;
       if (m.y > 4.2) m.y = -1.5;
       moteAttr.setXYZ(i, m.x + Math.sin(t + m.phase) * 0.15, m.y, m.z);
     }
@@ -993,7 +1036,7 @@ export class ArenaRenderer {
       vis.hpFill.position.x = -(1 - hpRatio) * 0.46;
       vis.shieldBar.visible = unit.shield > 0;
       if (unit.shield > 0) {
-        const shRatio = Math.min(1, unit.shield / 85);
+        const shRatio = Math.min(1, unit.shield / HEAVY_SHIELD_MAX);
         vis.shieldBar.scale.x = shRatio;
         vis.shieldBar.position.x = -(1 - shRatio) * 0.46;
       }
@@ -1049,7 +1092,7 @@ export class ArenaRenderer {
     this.syncProjectiles(state);
     this.syncBeams(state);
     this.syncRings(state);
-    this.syncOrderMarkers(state);
+    this.syncOrderMarkers(state, stepDt);
     this.syncAfterimages(state);
     this.syncParticles(state);
 
@@ -1114,6 +1157,7 @@ export class ArenaRenderer {
     for (const [id, grp] of this.projectileMeshes.entries()) {
       if (!activeIds.has(id)) {
         this.fxGroup.remove(grp);
+        this.disposeObject3D(grp);
         this.projectileMeshes.delete(id);
       }
     }
@@ -1149,7 +1193,7 @@ export class ArenaRenderer {
     for (const [id, mesh] of this.beamMeshes.entries()) {
       if (!activeIds.has(id)) {
         this.fxGroup.remove(mesh);
-        mesh.geometry.dispose();
+        this.disposeObject3D(mesh);
         this.beamMeshes.delete(id);
       }
     }
@@ -1184,13 +1228,13 @@ export class ArenaRenderer {
     for (const [id, mesh] of this.ringMeshes.entries()) {
       if (!activeIds.has(id)) {
         this.fxGroup.remove(mesh);
-        mesh.geometry.dispose();
+        this.disposeObject3D(mesh);
         this.ringMeshes.delete(id);
       }
     }
   }
 
-  private syncOrderMarkers(state: MatchState): void {
+  private syncOrderMarkers(state: MatchState, dt: number): void {
     const activeIds = new Set<number>();
     for (const m of state.orderMarkers) {
       activeIds.add(m.id);
@@ -1218,7 +1262,7 @@ export class ArenaRenderer {
         this.orderMarkerMeshes.set(m.id, grp);
       }
       const ratio = Math.max(0, m.life / m.maxLife);
-      grp.rotation.y += 0.12;
+      grp.rotation.y += 7.5 * dt;
       if (m.kind === 'move') {
         grp.position.y = m.y + ratio * 0.45;
       } else {
@@ -1229,6 +1273,7 @@ export class ArenaRenderer {
     for (const [id, grp] of this.orderMarkerMeshes.entries()) {
       if (!activeIds.has(id)) {
         this.fxGroup.remove(grp);
+        this.disposeObject3D(grp);
         this.orderMarkerMeshes.delete(id);
       }
     }
@@ -1257,8 +1302,8 @@ export class ArenaRenderer {
   public panCamera(dx: number, dz: number): void {
     const cos = Math.cos(this.camYaw);
     const sin = Math.sin(this.camYaw);
-    const wx = dx * cos - dz * sin;
-    const wz = dx * sin + dz * cos;
+    const wx = dx * cos + dz * sin;
+    const wz = -dx * sin + dz * cos;
     this.camTarget.x = Math.max(4, Math.min(22, this.camTarget.x + wx));
     this.camTarget.z = Math.max(3, Math.min(13, this.camTarget.z + wz));
     this.updateCameraTransform();
@@ -1270,14 +1315,14 @@ export class ArenaRenderer {
   }
 
   public zoomCamera(delta: number): void {
-    this.camDist = Math.max(14, Math.min(33, this.camDist + delta));
+    this.camDist = Math.max(14, Math.min(34, this.camDist + delta));
     this.updateCameraTransform();
   }
 
   public resetCamera(): void {
     this.camTarget.copy(this.defaultTarget);
     this.camYaw = 0;
-    this.camDist = this.defaultDist;
+    this.camDist = this.baseDist;
     this.updateCameraTransform();
   }
 
@@ -1295,7 +1340,8 @@ export class ArenaRenderer {
   public resize(width: number, height: number): void {
     this.camera.aspect = width / Math.max(1, height);
     const aspectBonus = this.camera.aspect < 1.55 ? (1.55 - this.camera.aspect) * 14 : 0;
-    this.camDist = Math.min(34, this.defaultDist + aspectBonus);
+    this.baseDist = Math.min(34, this.defaultDist + aspectBonus);
+    this.camDist = this.baseDist;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.updateCameraTransform();
@@ -1303,11 +1349,18 @@ export class ArenaRenderer {
 
   public screenToGround(clientX: number, clientY: number): { x: number; z: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
     const ndc = new THREE.Vector2(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1
     );
     this.raycaster.setFromCamera(ndc, this.camera);
+    if (this.walkableMeshes.length > 0) {
+      const hits = this.raycaster.intersectObjects(this.walkableMeshes, false);
+      if (hits.length > 0) {
+        return { x: hits[0].point.x, z: hits[0].point.z };
+      }
+    }
     const hit = new THREE.Vector3();
     if (this.raycaster.ray.intersectPlane(this.groundPlane, hit)) {
       return { x: hit.x, z: hit.z };
@@ -1315,12 +1368,16 @@ export class ArenaRenderer {
     return null;
   }
 
-  public projectToScreen(x: number, y: number, z: number): { x: number; y: number } {
+  public projectToScreen(x: number, y: number, z: number): { x: number; y: number; visible: boolean } {
     const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      return { x: 0, y: 0, visible: false };
+    }
     const v = new THREE.Vector3(x, y, z).project(this.camera);
     return {
       x: rect.left + (v.x * 0.5 + 0.5) * rect.width,
       y: rect.top + (-v.y * 0.5 + 0.5) * rect.height,
+      visible: v.z >= -1 && v.z <= 1,
     };
   }
 
@@ -1336,6 +1393,7 @@ export class ArenaRenderer {
       if (!u.alive) continue;
       if (teamFilter && u.team !== teamFilter) continue;
       const sc = this.projectToScreen(u.x, u.y + 0.55, u.z);
+      if (!sc.visible) continue;
       const d = Math.hypot(sc.x - clientX, sc.y - clientY);
       if (d < bestDist) {
         bestDist = d;
@@ -1361,6 +1419,7 @@ export class ArenaRenderer {
     for (const u of state.units) {
       if (u.team !== 'cyan' || !u.alive) continue;
       const sc = this.projectToScreen(u.x, u.y + 0.55, u.z);
+      if (!sc.visible) continue;
       if (sc.x >= minX && sc.x <= maxX && sc.y >= minY && sc.y <= maxY) {
         ids.add(u.id);
       }

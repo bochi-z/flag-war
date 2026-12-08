@@ -160,11 +160,17 @@ export class TutorialDirector {
         break;
       }
       case 4: {
-        const carrier = cyan.find((u) => u.carryingFlag);
-        if (carrier && tut.beacon) {
-          tut.beacon.x = state.map.cyanFlagPos.x;
-          tut.beacon.z = state.map.cyanFlagPos.z;
-          tut.beacon.color = 0x00f6ff;
+        const flagCarried = state.flags.orange.status === 'carried';
+        if (tut.beacon) {
+          if (flagCarried) {
+            tut.beacon.x = state.map.cyanFlagPos.x;
+            tut.beacon.z = state.map.cyanFlagPos.z;
+            tut.beacon.color = 0x00f6ff;
+          } else {
+            tut.beacon.x = state.flags.orange.x;
+            tut.beacon.z = state.flags.orange.z;
+            tut.beacon.color = 0xff9d24;
+          }
         }
         if (state.scores.cyan > this.captureCountStart) {
           this.advance(state, 5);
@@ -214,8 +220,12 @@ export class TutorialDirector {
       });
     } else if (nextIdx === 4) {
       this.captureCountStart = state.scores.cyan;
+      state.units.forEach((u) => {
+        u.carryingFlag = false;
+      });
       state.flags.orange.status = 'home';
       state.flags.orange.carrierId = null;
+      state.flags.orange.dropTimer = 0;
       state.flags.orange.x = state.map.orangeFlagPos.x;
       state.flags.orange.z = state.map.orangeFlagPos.z;
       state.flags.orange.y = getSurfaceHeight(state.map, state.flags.orange.x, state.flags.orange.z);
